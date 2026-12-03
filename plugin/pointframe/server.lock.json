@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "6.7.195",
-  "asset": "Pointframe.Mcp-6.7.195-win-x64.mcpb",
-  "url": "https://github.com/dimitar-radenkov/Pointframe/releases/download/v6.7.195/Pointframe.Mcp-6.7.195-win-x64.mcpb",
-  "sha256": "88f692ef6ae6554b3c1891a4141501aba9b752d0c106922aa9bf60eb9340c6c9"
+  "version": "6.7.201",
+  "asset": "Pointframe.Mcp-6.7.201-win-x64.mcpb",
+  "url": "https://github.com/dimitar-radenkov/Pointframe/releases/download/v6.7.201/Pointframe.Mcp-6.7.201-win-x64.mcpb",
+  "sha256": "ecb35ead6f5b98dff2163535b97b8aa831f6f789dd00bf390b703aceda0dccfe"
 }
