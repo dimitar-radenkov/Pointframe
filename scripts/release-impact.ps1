@@ -20,11 +20,12 @@ Lines, in this order (the first three kinds are parsed by hooks.qualify and the 
 When desktop qualification is required, run `pwsh scripts/check-released-desktop.ps1 -BuildCandidate` on the interactive
 desktop before merging.
 
-Classes (every path has exactly one): desktop, agent, both (selects both trains), none (ships no binary). The class
-decides the trains; the qualification rules below are independent of it and unchanged by the train work.
+Classes (every path has exactly one): desktop, agent, both (potentially selects both trains), none (ships no binary).
+Desktop selection is gated by a changed release marker or -Security; agent selection remains class-based. Qualification
+rules are independent of train selection.
 
 -PlanOut writes the plan as JSON (schemaVersion 1): base, head, changedPaths [{path, class, rule}], trains,
-desktopQualification {required, reasons [{path, rule}]}, unclassifiedPaths, security (from -Security, recorded only) and,
+desktopQualification {required, reasons [{path, rule}]}, unclassifiedPaths, security (from -Security; a security release selects desktop) and,
 with -ReleasesFile, perTrain.<train> {baseline, changedPaths, selected, reason}. -ReleasesFile is a JSON array of GitHub
 REST releases (see release-model.ps1); each train is compared with its own last successful release, not the previous
 merge, so a failed publication is never skipped. There is no online mode.
@@ -59,13 +60,13 @@ $script:Rules = @(
     [pscustomobject]@{ Name = 'CD workflow'; Pattern = '^\.github/workflows/cd\.yml$' }
     [pscustomobject]@{ Name = 'project file'; Pattern = '\.csproj$' }
     [pscustomobject]@{ Name = 'central build configuration'; Pattern = '(^|/)(Directory\.Build\.[^/]+|Directory\.Packages\.props|global\.json|NuGet\.config)$' }
-    [pscustomobject]@{ Name = 'release marker'; Pattern = '^release/refresh-aliases\.marker$' }
+    [pscustomobject]@{ Name = 'release marker'; Pattern = '^release/(desktop-release|refresh-aliases)\.marker$' }
 )
 
 # Class rules, first match wins. A path that no rule covers is unclassified and fails the plan: a new top-level
 # folder, root file or packaging file must be decided here before it can ship.
 $script:ClassRules = @(
-    [pscustomobject]@{ Class = 'desktop'; Name = 'release marker'; Pattern = '^release/refresh-aliases\.marker$' }
+    [pscustomobject]@{ Class = 'desktop'; Name = 'release marker'; Pattern = '^release/(desktop-release|refresh-aliases)\.marker$' }
     [pscustomobject]@{ Class = 'none'; Name = 'release folder notes'; Pattern = '^release/README\.md$' }
 
     # Tests and fixtures ship no binary, whatever they reference.
@@ -132,6 +133,22 @@ function Get-ClassTrains
     }
 }
 
+function Test-DesktopReleaseRequest
+{
+    param([string[]]$Paths, [bool]$Security)
+
+    if ($Security) { return $true }
+    foreach ($path in $Paths)
+    {
+        if ($null -ne $path -and $path.Replace('\', '/') -match '^release/(desktop-release|refresh-aliases)\.marker$')
+        {
+            return $true
+        }
+    }
+
+    return $false
+}
+
 function Get-Impact
 {
     param([string[]]$Paths)
@@ -158,7 +175,7 @@ function Get-Impact
 
 function Get-Classification
 {
-    # Every path with its class, the trains the set selects (desktop first), and the paths no rule covers.
+    # Every path with its class, the raw class-to-train mapping (desktop first), and paths no rule covers.
     param([string[]]$Paths)
 
     $classified = [System.Collections.Generic.List[object]]::new()
@@ -201,6 +218,15 @@ function New-ReleasePlan
     )
 
     $classification = Get-Classification $ChangedPaths
+    $desktopRequested = Test-DesktopReleaseRequest -Paths $ChangedPaths -Security $Security
+    if (-not $desktopRequested)
+    {
+        $classification.Trains = @($classification.Trains | Where-Object { $_ -ne 'desktop' })
+    }
+    elseif ($Security -and 'desktop' -notin $classification.Trains)
+    {
+        $classification.Trains = @('desktop') + @($classification.Trains)
+    }
     $impact = Get-Impact $ChangedPaths
 
     $plan = [ordered]@{
@@ -247,7 +273,9 @@ function New-ReleasePlan
             $baseline = Get-TrainBaseline $Releases $train
             if ($null -eq $baseline)
             {
-                $perTrain[$train] = [ordered]@{ baseline = $null; changedPaths = @(); selected = $true; stale = $false; reason = 'no complete release of this train exists' }
+                $firstTrainPaths = @($classification.Paths | Where-Object { $train -in (Get-ClassTrains $_.Class) } | ForEach-Object { $_.Path })
+                $firstSelected = if ($train -eq 'desktop') { $Security -or ($desktopRequested -and $firstTrainPaths.Count -gt 0) } else { $true }
+                $perTrain[$train] = [ordered]@{ baseline = $null; changedPaths = $firstTrainPaths; selected = $firstSelected; stale = $false; reason = 'no complete release of this train exists' }
                 continue
             }
 
@@ -263,12 +291,18 @@ function New-ReleasePlan
             }
 
             $mine = @($sinceClass.Paths | Where-Object { $train -in (Get-ClassTrains $_.Class) } | ForEach-Object { $_.Path })
+            $trainRequested = if ($train -eq 'desktop')
+            {
+                Test-DesktopReleaseRequest -Paths $sincePaths -Security $Security
+            }
+            else { $true }
+            $selected = if ($train -eq 'desktop') { $Security -or ($mine.Count -gt 0 -and $trainRequested) } else { $mine.Count -gt 0 }
             $perTrain[$train] = [ordered]@{
                 baseline = $tag
                 changedPaths = $mine
-                selected = ($mine.Count -gt 0)
+                selected = $selected
                 stale = $false
-                reason = $(if ($mine.Count -gt 0) { "$($mine.Count) path(s) changed since $tag" } else { "no path of this train changed since $tag" })
+                reason = $(if ($selected) { "$($mine.Count) path(s) changed since $tag and a $train release was requested" } elseif ($mine.Count -gt 0 -and -not $trainRequested) { "$($mine.Count) path(s) changed since $tag; no desktop release marker or security request" } else { "no path of this train changed since $tag" })
             }
         }
 
@@ -417,10 +451,10 @@ function Test-QualificationCases
         throw 'SelfTest failed: matches did not name each path with its rule.'
     }
 
-    $marker = Get-Impact @('release/refresh-aliases.marker')
-    if (-not $marker.Required -or $marker.Matches[0].Rule -ne 'release marker')
+    $marker = Get-Impact @('release/refresh-aliases.marker', 'release/desktop-release.marker')
+    if ($marker.Matches.Count -ne 2 -or @($marker.Matches | Where-Object { $_.Rule -ne 'release marker' }).Count -gt 0)
     {
-        throw 'SelfTest failed: the release marker must require desktop qualification.'
+        throw 'SelfTest failed: both release markers must require desktop qualification.'
     }
 
     return $cases.Count
@@ -578,7 +612,10 @@ function Test-OutputContract
     $cases = @(
         @{ Paths = 'README.md;docs/notes.md'; Decision = 'not-required'; Trains = 'none' }
         @{ Paths = 'Pointframe.Cli/Program.cs'; Decision = 'required'; Trains = 'agent' }
-        @{ Paths = 'Pointframe/App.xaml.cs'; Decision = 'not-required'; Trains = 'desktop' }
+        @{ Paths = 'Pointframe/App.xaml.cs'; Decision = 'not-required'; Trains = 'none' }
+        @{ Paths = 'Pointframe/App.xaml.cs;release/desktop-release.marker'; Decision = 'required'; Trains = 'desktop' }
+        @{ Paths = 'Directory.Packages.props'; Decision = 'required'; Trains = 'agent' }
+        @{ Paths = 'Directory.Packages.props;release/desktop-release.marker'; Decision = 'required'; Trains = 'desktop,agent' }
         @{ Paths = 'release/refresh-aliases.marker'; Decision = 'required'; Trains = 'desktop' }
     )
     foreach ($case in $cases)
@@ -623,6 +660,18 @@ function Test-OutputContract
         throw 'an unclassified run must still print exactly one desktop-qualification line.'
     }
 
+    $security = Invoke-Self @('-Paths', 'Pointframe/App.xaml.cs', '-Security')
+    if ($security.ExitCode -ne 0 -or 'release-trains: desktop' -notin $security.Lines)
+    {
+        throw "a security run with a desktop path must select desktop without a marker (exit $($security.ExitCode): $($security.Lines -join ' | '))."
+    }
+
+    $agentSecurity = Invoke-Self @('-Paths', 'Pointframe.Cli/Program.cs', '-Security')
+    if ($agentSecurity.ExitCode -ne 0 -or 'release-trains: desktop,agent' -notin $agentSecurity.Lines)
+    {
+        throw "a security release must select desktop alongside the changed agent train (exit $($agentSecurity.ExitCode): $($agentSecurity.Lines -join ' | '))."
+    }
+
     $bad = Invoke-Self @('-Base', 'not a revision')
     if ($bad.ExitCode -ne 2)
     {
@@ -648,6 +697,24 @@ function Test-OutputContract
     finally
     {
         Remove-Item -LiteralPath $planFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-DesktopCadenceFixture
+{
+    $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tests/release-impact/plan-desktop-cadence.json') -Raw | ConvertFrom-Json
+    $diffs = $fixture.diffsSinceTag
+    $provider = { param([string]$Tag) @($diffs.$Tag) }.GetNewClosure()
+    $plan = New-ReleasePlan -Base 'b' -Head 'h' -ChangedPaths @($fixture.changed) -Releases @($fixture.releases) -GetPathsSince $provider
+    $desktop = $plan.perTrain.desktop
+    if (-not $desktop.selected -or ($desktop.changedPaths -join '|') -ne ($fixture.expected.desktopChangedPaths -join '|'))
+    {
+        throw "desktop cadence fixture: marker release expected accumulated desktop paths [$($fixture.expected.desktopChangedPaths -join ', ')], got selected=$($desktop.selected) paths=[$($desktop.changedPaths -join ', ')]."
+    }
+
+    if ($plan.perTrain.agent.selected)
+    {
+        throw 'desktop cadence fixture: marker release unexpectedly selected agent without agent changes since its baseline.'
     }
 }
 
@@ -701,6 +768,7 @@ if ($SelfTest)
     Test-PlanFixture
     Test-UnclassifiedBaselineDiff
     Test-OutputContract
+    Test-DesktopCadenceFixture
     Test-CurrentReleaseRerun
     $trackedPaths = Test-TrackedTree
     Write-Host "release-impact self-test passed: $qualificationCases qualification cases, $classificationCases class cases, $baselineFixtures baseline fixtures, per-train plan, current-release and stale reruns, unclassified path in a baseline diff, output contract, $trackedPaths tracked paths classified."

@@ -162,7 +162,7 @@ For a package run through `scripts/package.ps1`, `accept` covers step 3 and `shi
 <!-- rule:W-29 roles=coordinator -->
 - **Checks.** Every required check (`unit-tests`, `package-checks`, `Analyze (csharp)`, CodeQL) must be present. Every check on the PR head, required or otherwise, must have completed without failure or cancellation; skipped checks are allowed. Never delete the branch or worktree until GitHub says MERGED.
 <!-- rule:W-30 roles=coordinator -->
-- **Serial.** Merge PRs one at a time; KB edits conflict. Every merge evaluates release impact; affected trains publish after qualification.
+- **Serial.** Merge PRs one at a time; KB edits conflict. Every merge evaluates release impact; selected trains publish after qualification.
 - **Plugin pin.** A stale pin is acceptable when only the two pin files changed and `check-agent-discovery.ps1` passes; `-Auto` commits the pin itself.
 - **Repository settings** (rulesets, auto-merge) change only on the owner's explicit wording.
 
