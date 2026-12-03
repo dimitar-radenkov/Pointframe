@@ -101,7 +101,7 @@ Filename: "{app}\{#AppExeName}"; \
 ; postinstall checkbox above; /VERYSILENT and managed session-0 installs do not launch.
 Filename: "{app}\{#AppExeName}"; \
   Flags: nowait runasoriginaluser skipifnotsilent; \
-  Check: ShouldLaunchAfterSilentInstall
+  Check: ShouldLaunchAfterSilentInstallCheck
 
 [UninstallDelete]
 Type: files; Name: "{app}\ffmpeg.exe"
@@ -117,6 +117,7 @@ var
   FfmpegInfoPage: TWizardPage;
   AppWasInstalledBeforeSetup: Boolean;
   InteractiveUserSession: Boolean;
+  SetupIsLocalSystem: Boolean;
 
 function GetCurrentProcessId: Cardinal;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
@@ -131,12 +132,22 @@ begin
   Result := ProcessIdToSessionId(GetCurrentProcessId, SessionId) and (SessionId <> 0);
 end;
 
+function CurrentProcessIsLocalSystem: Boolean;
+var
+  UserName: String;
+begin
+  UserName := GetUserNameString;
+  Result := (CompareText(UserName, 'SYSTEM') = 0) or
+    (CompareText(UserName, 'NT AUTHORITY\SYSTEM') = 0);
+end;
+
 function InitializeSetup: Boolean;
 begin
   { Snapshot the uninstall key and user session before Setup copies any files. }
   AppWasInstalledBeforeSetup := RegKeyExists(
     HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{67DE561D-F02A-4E9F-AF4A-44D98A092D54}_is1');
   InteractiveUserSession := CurrentProcessHasInteractiveUser;
+  SetupIsLocalSystem := CurrentProcessIsLocalSystem;
   Result := True;
 end;
 
@@ -154,19 +165,29 @@ begin
 end;
 
 { Launch decision table:
-  silent | /VERYSILENT | installed before | interactive session | launch
-  no     | any         | any              | any                  | no (Finish checkbox controls launch)
-  yes    | yes         | any              | any                  | no
-  yes    | no          | yes              | any                  | no
-  yes    | no          | no               | no                   | no
-  yes    | no          | no               | yes                  | yes
+  silent | /VERYSILENT | installed before | interactive session | LocalSystem | launch
+  no     | any         | any              | any                  | any         | no (Finish checkbox controls launch)
+  yes    | yes         | any              | any                  | any         | no
+  yes    | no          | yes              | any                  | any         | no
+  yes    | no          | no               | no                   | any         | no
+  yes    | no          | no               | yes                  | yes         | no
+  yes    | no          | no               | yes                  | no          | yes
 }
-function ShouldLaunchAfterSilentInstall: Boolean;
+function ShouldLaunchAfterSilentInstall(const IsSilent, IsVerySilent,
+  WasInstalledBefore, HasInteractiveUser, IsLocalSystem: Boolean): Boolean;
 begin
-  Result := WizardSilent and
-    not HasCommandLineParameter('/VERYSILENT') and
-    not AppWasInstalledBeforeSetup and
-    InteractiveUserSession;
+  Result := IsSilent and not IsVerySilent and not WasInstalledBefore and
+    HasInteractiveUser and not IsLocalSystem;
+end;
+
+function ShouldLaunchAfterSilentInstallCheck: Boolean;
+begin
+  Result := ShouldLaunchAfterSilentInstall(
+    WizardSilent,
+    HasCommandLineParameter('/VERYSILENT'),
+    AppWasInstalledBeforeSetup,
+    InteractiveUserSession,
+    SetupIsLocalSystem);
 end;
 
 function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
@@ -188,8 +209,8 @@ begin
 
   FfmpegInfoPage := CreateCustomPage(
     wpSelectTasks,
-    'Required recording dependency',
-    'Pointframe requires ffmpeg for MP4 recording and GIF export.');
+    'Screen recording will be unavailable',
+    'You can add ffmpeg later to enable MP4 recording and GIF export.');
 
   InfoText := TNewStaticText.Create(FfmpegInfoPage.Surface);
   InfoText.Parent := FfmpegInfoPage.Surface;
@@ -200,14 +221,13 @@ begin
   InfoText.AutoSize := False;
   InfoText.WordWrap := True;
   InfoText.Caption :=
-    'Pointframe now records to MP4 only.' + #13#10#13#10 +
-    'ffmpeg is required because the app streams raw screen frames to ffmpeg for video encoding, and the same executable is also used for GIF export.' + #13#10#13#10 +
-    'You can continue without ffmpeg, but MP4 recording and GIF export will be unavailable until ffmpeg.exe is installed next to the app or available on PATH.';
+    'Without ffmpeg, screen recording to MP4 and GIF export will be unavailable.' + #13#10#13#10 +
+    'You can add ffmpeg later by installing it next to Pointframe as ffmpeg.exe or making it available on PATH.';
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = FfmpegInfoPage.ID) and not WizardIsTaskSelected('ffmpeg');
+  Result := (PageID = FfmpegInfoPage.ID) and WizardIsTaskSelected('ffmpeg');
 end;
 
 // Each optional component downloads in its own pass so a failure is always

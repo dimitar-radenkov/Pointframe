@@ -104,17 +104,18 @@ The rules:
 **Installer and packaging.**
 
 - `installer/Pointframe.iss` is the Inno Setup script; `installer/build-installer.ps1` and `installer/test-installer.ps1` build and check it locally. Its ARP `AppPublisher` is the source of truth that the winget manifests must mirror.
-- Interactive setup hides Welcome, destination, and Start Menu group pages. Tasks, Ready, Installing, and Finish remain; the code-created ffmpeg information page appears after Tasks only when the ffmpeg task is selected, and the download page appears during its download. The ffmpeg task is labeled `Screen recording support (ffmpeg, ~80 MB)`.
-- The normal `[Run]` entry keeps the checked Finish-page `Launch Pointframe` option and skips silent setup, so interactive reinstall and upgrade behavior stays as it was. A separate `nowait runasoriginaluser skipifnotsilent` entry auto-launches only when `ShouldLaunchAfterSilentInstall` approves a first `/SILENT` install in a nonzero Windows session. `/VERYSILENT`, an existing uninstall key captured in `InitializeSetup`, or session 0 suppresses that launch. `/SUPPRESSMSGBOXES` and `/NORESTART` do not affect the decision.
-- Launch decision table (`WizardSilent`, explicit `/VERYSILENT` argument, uninstall key present before setup, current process session ID > 0):
+- Interactive setup hides Welcome, destination, and Start Menu group pages. Tasks, Ready, Installing, and Finish remain; the code-created ffmpeg information page appears after Tasks only when the ffmpeg task is unchecked, and the download page appears during its download. The default checked ffmpeg task is labeled `Screen recording support (ffmpeg, ~80 MB)` and skips that information page.
+- The normal `[Run]` entry keeps the checked Finish-page `Launch Pointframe` option and skips silent setup, so interactive reinstall and upgrade behavior stays as it was. A separate `nowait runasoriginaluser skipifnotsilent` entry auto-launches only when `ShouldLaunchAfterSilentInstall` approves a first `/SILENT` install in a nonzero interactive session running as a non-SYSTEM account. `/VERYSILENT`, an existing uninstall key captured in `InitializeSetup`, session 0, or LocalSystem suppresses that launch. `/SUPPRESSMSGBOXES` and `/NORESTART` do not affect the decision.
+- Launch decision table (`WizardSilent`, explicit `/VERYSILENT` argument, uninstall key present before setup, current process session ID > 0, current account is LocalSystem):
 
   | Silent | `/VERYSILENT` | Previously installed | Interactive session | Auto-launch |
-  |---|---|---|---|---|
-  | No | Any | Any | Any | No; Finish checkbox controls it |
-  | Yes | Yes | Any | Any | No |
-  | Yes | No | Yes | Any | No |
-  | Yes | No | No | No | No |
-  | Yes | No | No | Yes | Yes, as the original user |
+  |---|---|---|---|---|---|
+  | No | Any | Any | Any | Any | No; Finish checkbox controls it |
+  | Yes | Yes | Any | Any | Any | No |
+  | Yes | No | Yes | Any | Any | No |
+  | Yes | No | No | No | Any | No |
+  | Yes | No | No | Yes | Yes | No |
+  | Yes | No | No | Yes | No | Yes, as the original user |
 
 - The in-app updater launches the downloaded installer through `ProcessStartInfo(destPath)` with `UseShellExecute = true` and no arguments (`Pointframe/ViewModels/UpdateDownloadViewModel.cs`). This is interactive and the installer sees an existing uninstall key, so the existing Finish checkbox continues to control the relaunch on an upgrade.
 - Manual installer matrix: run only in a disposable Windows VM or clean test account, never on a workstation with an important Pointframe install. Build/copy the installer into the VM, then run these cases; restore a clean VM snapshot before each first-install case:
@@ -125,6 +126,7 @@ The rules:
   | `/SILENT` first install | `Pointframe-0.0.1-x64-Setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART` | App launches as the original signed-in user |
   | `/VERYSILENT` first install | `Pointframe-0.0.1-x64-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` | Nothing launches |
   | `/SILENT` upgrade | Install once, then run the same `/SILENT /SUPPRESSMSGBOXES /NORESTART` command again | Nothing launches |
+  | `/SILENT` first install as LocalSystem in a signed-in user's session | `psexec -s -i 1 Pointframe-0.0.1-x64-Setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART` | Nothing launches |
   | In-app update | Install and launch the app, then use its update flow to install a newer build | Installer is interactive; Finish checkbox is checked and controls launch |
 
 - `winget/` holds the first manifest of each winget package (`DimitarRadenkov.Pointframe`, `DimitarRadenkov.Pointframe.Cli`). The MCP server is listed in the official MCP Registry, published by CD; see [Packaging and install](features/claude-plugin.md#packaging-and-install).
