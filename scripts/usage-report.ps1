@@ -66,7 +66,7 @@ function Expand-Kql([string]$Template, [hashtable]$Ctx)
 {
     $ids = @($Ctx.ExcludeInstallId | Where-Object { $_ } | ForEach-Object { ConvertTo-KqlString $_ })
     $idList = if ($ids.Count -gt 0) { $ids -join ', ' } else { '""' }
-    $text = $Template.Replace('{{EXCLUDE_IDS}}', $idList)
+    $text = $Template.Replace('{{STARTUP}}', $StartupEventsKql).Replace('{{OUTPUT}}', $ExplicitOutputKql).Replace('{{EXCLUDE_IDS}}', $idList)
     $internalIds = @(if ($Ctx.ContainsKey('InternalAgentIds')) { @($Ctx.InternalAgentIds | Where-Object { $_ } | ForEach-Object { ConvertTo-KqlString $_ }) })
     $text = $text.Replace('{{INTERNAL_AGENT_IDS}}', $(if ($internalIds.Count -gt 0) { $internalIds -join ', ' } else { '""' }))
     $text = $text.Replace('{{EXCLUDE_ROLE}}', (ConvertTo-KqlString ([string]$Ctx.ExcludeRoleInstance)))
@@ -74,6 +74,10 @@ function Expand-Kql([string]$Template, [hashtable]$Ctx)
     $text = $text.Replace('{{TO}}', (ConvertTo-KqlDatetime $Ctx.To))
     $text.Trim()
 }
+
+# One definition each, expanded into the existing report and the -Growth report as {{STARTUP}} and {{OUTPUT}}.
+$StartupEventsKql = '"app_started", "startup_completed", "app_heartbeat", "app_closed", "update_available", "update_applied", "onboarding_shown", "hotkey_status"'
+$ExplicitOutputKql = '(name == "capture_completed" and tostring(customDimensions.action) != "auto_save") or name == "recording_completed"'
 
 $AppEventsKql = @'
 let excludedIds = dynamic([{{EXCLUDE_IDS}}]);
@@ -91,7 +95,7 @@ let AppEvents = customEvents
 '@
 
 $InstallsKql = @'
-let startupEvents = dynamic(["app_started", "startup_completed", "app_heartbeat", "app_closed", "update_available", "update_applied", "onboarding_shown", "hotkey_status"]);
+let startupEvents = dynamic([{{STARTUP}}]);
 let Installs = AppEvents
 | summarize firstSeen = min(timestamp), lastSeen = max(timestamp),
     starts = countif(name == "app_started"),
@@ -100,7 +104,7 @@ let Installs = AppEvents
     closes = countif(name == "capture_closed"),
     annotatedCloses = countif(name == "capture_closed" and tostring(customDimensions.annotated) == "true"),
     nonStartup = countif(name !in (startupEvents)),
-    activatedAt = minif(timestamp, (name == "capture_completed" and tostring(customDimensions.action) != "auto_save") or name == "recording_completed"),
+    activatedAt = minif(timestamp, {{OUTPUT}}),
     activeDays = dcount(startofday(timestamp)),
     firstStart = minif(strcat(format_datetime(timestamp, "yyyyMMddHHmmss"), "|", tostring(customDimensions.version), "|", tostring(customDimensions.os_build)), name == "app_started")
     by install
@@ -119,9 +123,6 @@ function Get-Prelude
 {
     $AppEventsKql + "`n" + $InstallsKql
 }
-
-$GrowthStartupEvents = '"app_started", "startup_completed", "app_heartbeat", "app_closed", "update_available", "update_applied", "onboarding_shown", "hotkey_status"'
-$GrowthExplicitOutput = '(name == "capture_completed" and tostring(customDimensions.action) != "auto_save") or name == "recording_completed"'
 
 function Get-OwnerExpressions([hashtable]$Filter)
 {
@@ -170,7 +171,7 @@ let IC = I2
 | join kind=leftouter (Clusters | project country, city, firstVer, osb, clusterKey) on country, city, firstVer, osb
 | extend cls = case(ownerLike, "owner_like", sandboxLike, "sandbox_like", isnotempty(clusterKey), "cluster", "filtered");
 '@
-    $text = $text.Replace('{{STARTUP}}', $GrowthStartupEvents).Replace('{{OUTPUT}}', $GrowthExplicitOutput)
+    $text = $text.Replace('{{STARTUP}}', $StartupEventsKql).Replace('{{OUTPUT}}', $ExplicitOutputKql)
     $text = $text.Replace('{{ROLE}}', $o.Role).Replace('{{PART}}', $o.Part).Replace('{{LOCATION}}', $o.Location).Replace('{{STRICT}}', $strict)
     $text.Replace('{{FROM}}', (ConvertTo-KqlDatetime $Ctx.From)).Replace('{{TO}}', (ConvertTo-KqlDatetime $Ctx.To))
 }
@@ -385,9 +386,9 @@ let Snips = Sessions
 | where name == "snip_started" and tostring(customDimensions.source) == "onboarding"
 | summarize snipAt = min(timestamp) by install, session;
 Snips
-| join kind=leftouter (Sessions | where name in ("capture_completed", "scrolling_capture_completed", "first_capture_completed", "annotation_committed", "capture_pinned", "snip_cancelled") | project session, name, at = timestamp) on session
+| join kind=leftouter (Sessions | extend isOut = {{OUTPUT}} | where isOut or name in ("first_capture_completed", "annotation_committed", "capture_pinned", "snip_cancelled") | project session, name, isOut, at = timestamp) on session
 | extend after = isnotempty(at) and at >= snipAt
-| summarize captured = countif(after and name in ("capture_completed", "scrolling_capture_completed")),
+| summarize captured = countif(after and isOut),
     firstCapture = countif(after and name == "first_capture_completed"),
     engaged = countif(after and name in ("annotation_committed", "capture_pinned")),
     cancelled = countif(after and name == "snip_cancelled") by install
@@ -836,6 +837,7 @@ function Get-GrowthWeeks($Rows, [datetime]$From, [datetime]$To)
     {
         $start = ConvertTo-UtcDay ([string](Get-Value $r 'week'))
         if ($start -lt $From -or $start.AddDays(7) -gt $To) { continue }
+        $final = ($start.AddDays(14) -le $To)
         [pscustomobject][ordered]@{
             week = $start.ToString('yyyy-MM-dd')
             wacBroad = [int](Get-Value $r 'wacBroad')
@@ -846,8 +848,8 @@ function Get-GrowthWeeks($Rows, [datetime]$From, [datetime]$To)
             newAll = [int](Get-Value $r 'newAll')
             newExSandbox = [int](Get-Value $r 'newExSandbox')
             newFiltered = [int](Get-Value $r 'newFiltered')
-            activated7dFiltered = [int](Get-Value $r 'act7Filtered')
-            sevenDaysElapsed = ($start.AddDays(14) -le $To)
+            activated7dFiltered = $(if ($final) { [int](Get-Value $r 'act7Filtered') } else { $null })
+            sevenDaysElapsed = $final
         }
     }
     , @($out | Sort-Object week)
@@ -899,7 +901,7 @@ function New-GrowthReport([scriptblock]$Runner, [hashtable]$Ctx, [datetime]$Now)
             $m = $w.PSObject.Copy()
             Add-Member -InputObject $m -NotePropertyName wacFilteredStrict -NotePropertyValue $(if ($s) { $s.wacFiltered } else { 0 })
             Add-Member -InputObject $m -NotePropertyName newFilteredStrict -NotePropertyValue $(if ($s) { $s.newFiltered } else { 0 })
-            Add-Member -InputObject $m -NotePropertyName activated7dFilteredStrict -NotePropertyValue $(if ($s) { $s.activated7dFiltered } else { 0 })
+            Add-Member -InputObject $m -NotePropertyName activated7dFilteredStrict -NotePropertyValue $(if (-not $w.sevenDaysElapsed) { $null } elseif ($s) { $s.activated7dFiltered } else { 0 })
             $m
         }
         , @($merged | Where-Object { $_ })
@@ -1059,7 +1061,7 @@ function Format-ReportText($Report, [bool]$SandboxView)
         if (-not $d.hasData) { return '  no data yet' }
         $text = "  onboarding_shown: $($d.shownEvents) events, $($d.shownInstalls) installs"
         $text += "`n  installs that started a snip from onboarding: $($d.onboardingSnipInstalls)"
-        $text += "`n    copied or saved a capture later in that session: $($d.onboardingCapturedInstalls) (first capture: $($d.onboardingFirstCaptureInstalls))"
+        $text += "`n    made an explicit output (copy or save, or a finished recording) later in that session: $($d.onboardingCapturedInstalls) (first capture: $($d.onboardingFirstCaptureInstalls))"
         $text += "`n    annotated or pinned without copy/save: $($d.onboardingEngagedNoCaptureInstalls); only cancelled: $($d.onboardingCancelledInstalls)"
         $text += "`n  onboarding_action by action:`n" + $(if (@($d.actions).Count -eq 0) { '  no data yet' } else { Format-TextTable $d.actions @('action', 'events', 'installs') { param($r) @($r.action, $r.events, $r.installs) } })
         $text += "`n  hotkey_status by status:`n" + $(if (@($d.hotkeyStatus).Count -eq 0) { '  no data yet' } else { Format-TextTable $d.hotkeyStatus @('status', 'events', 'installs') { param($r) @($r.status, $r.events, $r.installs) } })
@@ -1114,8 +1116,8 @@ function Read-OwnerFilter([string]$Path)
 
 $WeeklyColumns = @('weekStart', 'wacBroad', 'wacFiltered', 'wacFilteredScreenshots', 'wacFilteredRecordings', 'wacCluster', 'newAll', 'newExSandbox', 'newFiltered', 'activated7dFiltered', 'wacFilteredStrict', 'newFilteredStrict', 'activated7dFilteredStrict')
 
-# Appends one row per week whose start date is not yet in the first column. Existing bytes are never rewritten.
-# The 7-day activation columns stay empty for a week whose 7 days had not elapsed when the row was written.
+# Appends one row per week whose start date is not yet in the first column. Existing bytes are never rewritten,
+# so a week is appended only once its 7-day activation window has elapsed (week start + 14 days <= the window end).
 function Add-WeeklyRows([string]$Path, $Weeks)
 {
     $existing = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { $null }
@@ -1131,10 +1133,8 @@ function Add-WeeklyRows([string]$Path, $Weeks)
     $added = 0
     foreach ($w in @($Weeks | Sort-Object week))
     {
-        if ($known.ContainsKey($w.week)) { continue }
-        $a7 = if ($w.sevenDaysElapsed) { "$($w.activated7dFiltered)" } else { '' }
-        $a7s = if ($w.sevenDaysElapsed) { "$($w.activated7dFilteredStrict)" } else { '' }
-        $text += (@($w.week, $w.wacBroad, $w.wacFiltered, $w.wacFilteredScreenshots, $w.wacFilteredRecordings, $w.wacCluster, $w.newAll, $w.newExSandbox, $w.newFiltered, $a7, $w.wacFilteredStrict, $w.newFilteredStrict, $a7s) -join ',') + $eol
+        if ($known.ContainsKey($w.week) -or -not $w.sevenDaysElapsed) { continue }
+        $text += (@($w.week, $w.wacBroad, $w.wacFiltered, $w.wacFilteredScreenshots, $w.wacFilteredRecordings, $w.wacCluster, $w.newAll, $w.newExSandbox, $w.newFiltered, $w.activated7dFiltered, $w.wacFilteredStrict, $w.newFilteredStrict, $w.activated7dFilteredStrict) -join ',') + $eol
         $added++
     }
     if ($added -gt 0) { [IO.File]::AppendAllText($Path, $text, [Text.UTF8Encoding]::new($false)) }
@@ -1168,10 +1168,13 @@ function Format-GrowthText($Report)
     & $section '3. Weekly active capturers (WAC) and new ids (I1)' $Report.weeks {
         param($d)
         if (@($d).Count -eq 0) { return '  no complete week in the window' }
-        $table = Format-TextTable $d @('week of', 'WAC all', 'WAC filtered', 'shots', 'recs', 'WAC cluster', 'new all', 'new ex-sandbox', 'new filtered') {
-            param($w) @($w.week, $w.wacBroad, $w.wacFiltered, $w.wacFilteredScreenshots, $w.wacFilteredRecordings, $w.wacCluster, $w.newAll, $w.newExSandbox, $w.newFiltered)
+        $table = Format-TextTable $d @('week of', 'WAC all', 'WAC filtered', 'WAC filtered (strict)', 'shots', 'recs', 'WAC cluster', 'new all', 'new ex-sandbox', 'new filtered', 'activated 7d', 'activated 7d (strict)') {
+            param($w) @($w.week, $w.wacBroad, $w.wacFiltered, $w.wacFilteredStrict, $w.wacFilteredScreenshots, $w.wacFilteredRecordings, $w.wacCluster, $w.newAll, $w.newExSandbox, $w.newFiltered, $w.activated7dFiltered, $w.activated7dFilteredStrict)
         }
-        $table + "`n  WAC all = every id except owner-like; filtered = the heuristic real class; shots and recs are subtotals of filtered."
+        $note = "`n  WAC all = every id except owner-like; filtered = the heuristic real class; shots and recs are subtotals of filtered; (strict) = the stricter cluster rule."
+        $open = @($d | Where-Object { -not $_.sevenDaysElapsed } | ForEach-Object { $_.week })
+        if ($open.Count -gt 0) { $note += "`n  7-day columns are blank and not final for the week of $($open -join ', '): its 7 days end after the window end." }
+        $table + $note
     }
     & $section '4. I2: 7-day activation of newly observed filtered ids' $Report.i2 {
         param($d)
@@ -1193,7 +1196,7 @@ function Format-GrowthText($Report)
     }
     & $section '7. Stricter cluster rule (also 75% of a cluster ids have exactly one session)' $Report.strictRule {
         param($d)
-        "  cluster ids $($d.clusterIds) -> $($d.strictClusterIds); $($d.movedToFiltered) ids move from cluster to filtered. The primary rule stays the headline; strict numbers are in sections 2, 4 and 5."
+        "  cluster ids $($d.clusterIds) -> $($d.strictClusterIds); $($d.movedToFiltered) ids move from cluster to filtered. The primary rule stays the headline; strict numbers are in sections 2, 3, 4 and 5."
     }
     if ($Report.samples.ok -and @($Report.samples.data).Count -gt 0 -or -not $Report.samples.ok)
     {
@@ -1256,7 +1259,10 @@ function Invoke-SelfTest
     & $check ((& $QueryBuilders['cohorts'] $ctx).Contains('datetime(2026-08-10T00:00:00Z)')) 'cohorts query uses the window start'
     & $check ((& $QueryBuilders['totals'] $ctx).Contains('cloud_RoleInstance =~ excludedRole') -and -not (& $QueryBuilders['totals'] $ctx).Contains('cloud_RoleInstance == excludedRole')) 'owner role exclusion is case insensitive'
     $totalsKql = & $QueryBuilders['totals'] $ctx
-    & $check ($totalsKql.Contains('name == "capture_completed" and tostring(customDimensions.action) != "auto_save") or name == "recording_completed"')) 'existing activation uses explicit output'
+    & $check ($totalsKql.Contains('activatedAt = minif(timestamp, ' + $ExplicitOutputKql + ')')) 'existing activation uses explicit output'
+    $onboardingKql = & $QueryBuilders['onboardingSnips'] $ctx
+    & $check ($onboardingKql.Contains('isOut = ' + $ExplicitOutputKql) -and $onboardingKql.Contains('captured = countif(after and isOut)')) 'the onboarding outcome uses the shared explicit output'
+    & $check (-not $onboardingKql.Contains('scrolling_capture_completed') -and ([regex]::Matches($onboardingKql, 'name == "capture_completed"').Count -eq 1)) 'the onboarding query has no bare capture_completed test and does not count scrolling_capture_completed'
     & $check (-not $totalsKql.Contains('screenshot_beautified') -and -not $totalsKql.Contains('activationEvents')) 'existing activation no longer counts beautify events or auto-save'
 
     # Growth KQL: v2 logic with an invented owner filter
@@ -1275,10 +1281,13 @@ function Invoke-SelfTest
     }
     $gv2 = Get-GrowthKql 'weekly' $growthCtx
     & $check ($gv2.Contains('sandboxLike = (lastSeen - firstSeen) < 2m and nonStartup == 0')) 'growth sandbox rule: lifetime under 2 minutes and only startup events'
-    & $check ($gv2.Contains('startupEvents = dynamic(["app_started", "startup_completed", "app_heartbeat", "app_closed", "update_available", "update_applied", "onboarding_shown", "hotkey_status"])')) 'growth startup event list matches the usage report'
+    $startupLine = 'startupEvents = dynamic([' + $StartupEventsKql + '])'
+    & $check ($gv2.Contains($startupLine) -and $totalsKql.Contains($startupLine)) 'growth and the existing report build the same startup event list'
+    $selfSource = [IO.File]::ReadAllText($PSCommandPath)
+    & $check (([regex]::Matches($selfSource, 'startup_' + 'completed').Count -eq 1) -and ([regex]::Matches($selfSource, '!= "auto_' + 'save"').Count -eq 1)) 'the startup list and the explicit-output text are each written once in the script'
     & $check ($gv2.Contains('where cInstalls >= 4 and cDays >= 3') -and $gv2.Contains('by country, city, firstVer, osb') -and $gv2.Contains('dcount(startofday(firstSeen))')) 'growth cluster key: 4+ ids first seen on 3+ days by country, city, first build, OS build'
     & $check (-not $gv2.Contains('single * 4')) 'the primary cluster rule has no session condition'
-    & $check ($gv2.Contains('isOut = (name == "capture_completed" and tostring(customDimensions.action) != "auto_save") or name == "recording_completed"')) 'growth explicit output excludes auto_save and beautify'
+    & $check ($gv2.Contains('isOut = ' + $ExplicitOutputKql) -and $totalsKql.Contains($ExplicitOutputKql)) 'growth and the existing report use the same explicit output text'
     & $check ($gv2.Contains('startofweek(timestamp)') -and $gv2.Contains('startofweek(firstSeen)') -and $gv2.Contains('week + 7d <= datetime(2026-12-06T00:00:00Z)') -and $gv2.Contains('week >= datetime(2026-09-06T00:00:00Z)')) 'growth weeks start on Sunday and only complete weeks are kept'
     & $check ($gv2.Contains('activatedAt - firstSeen <= 7d')) 'growth 7-day activation rule'
     & $check ($gv2.Contains('cls != "owner_like"') -and $gv2.Contains('newExSandbox = countif(cls != "sandbox_like")') -and $gv2.Contains('newFiltered = countif(cls == "filtered")')) 'growth I1 counts non-owner, without sandbox, and filtered ids'
@@ -1450,6 +1459,14 @@ function Invoke-SelfTest
     $emptyGrowth = New-GrowthReport { param($n, $k) [pscustomobject]@{ tables = @([pscustomobject]@{ name = 'PrimaryResult'; columns = @(); rows = @() }) } } $gctx $gnow
     & $check (@($emptyGrowth.Keys | Where-Object { $emptyGrowth[$_] -is [hashtable] -and -not $emptyGrowth[$_].ok }).Count -eq 0 -and $emptyGrowth.i2.data.rate.text -eq 'n/a' -and $emptyGrowth.i3.data.rate.text -eq 'n/a') "empty growth results give n/a rates and no section errors (failed: $((@($emptyGrowth.Keys | Where-Object { $emptyGrowth[$_] -is [hashtable] -and -not $emptyGrowth[$_].ok } | ForEach-Object { "$_ $($emptyGrowth[$_].error)" })) -join '; '); i2 $($emptyGrowth.i2.data.rate.text))"
     & $check ((Format-GrowthText $emptyGrowth) -match 'no complete week in the window') 'text explains a window without complete weeks'
+    $weekLines = @($growthText -split "`n")
+    $weekHeader = @($weekLines | Where-Object { $_ -match '^\s+week of\s+WAC all\s+WAC filtered\s+WAC filtered \(strict\)' })
+    $weekNov15 = @($weekLines | Where-Object { $_ -match '^\s+2026-11-15\s' })
+    $weekNov22 = @($weekLines | Where-Object { $_ -match '^\s+2026-11-22\s' })
+    & $check ($weekHeader.Count -eq 1 -and $weekNov15.Count -eq 1 -and $weekNov15[0] -match '^\s+2026-11-15\s+30\s+18\s+20\s' -and $weekNov22.Count -eq 1 -and $weekNov22[0] -match '^\s+2026-11-22\s+31\s+19\s+21\s') 'the text weekly table has a strict filtered WAC column filled from fixtures'
+    & $check ($weekNov22[0] -match '33\s+28\s+23$' -and $weekNov15[0] -match '35\s+30\s+23\s+10\s+11$' -and $growthText -match '7-day columns are blank and not final for the week of 2026-11-22') 'the week whose 7 days are still open has blank 7-day columns and a footnote'
+    & $check ($growthText -match 'strict numbers are in sections 2, 3, 4 and 5') 'section 7 names the sections that hold strict numbers'
+    & $check (($growthJson | ConvertFrom-Json).weeks.data[7].activated7dFiltered -eq $null -and ($growthJson | ConvertFrom-Json).weeks.data[6].activated7dFiltered -eq 10) 'the JSON report marks a not final week with null 7-day numbers'
 
     # Owner filter file and -AppendWeekly
     $growthDir = Join-Path ([IO.Path]::GetTempPath()) ('usage-report-growth-' + [guid]::NewGuid().ToString('N'))
@@ -1469,13 +1486,24 @@ function Invoke-SelfTest
         & $check $missingFile 'an absent owner filter file is rejected'
 
         $csv = Join-Path $growthDir 'weekly.csv'
-        $first = Add-WeeklyRows $csv $gweeks
+        $ctxDec3 = $gctx.Clone(); $ctxDec3.To = & $utc 2026 12 3 0 0 0
+        $ctxDec7 = $gctx.Clone(); $ctxDec7.To = & $utc 2026 12 7 0 0 0
+        $weeksDec3 = @((New-GrowthReport $loadGrowth $ctxDec3 $gnow).weeks.data)
+        $weeksDec7 = @((New-GrowthReport $loadGrowth $ctxDec7 $gnow).weeks.data)
+        & $check ($weeksDec3.Count -eq 8 -and $null -eq $weeksDec3[7].activated7dFiltered -and $null -eq $weeksDec3[7].activated7dFilteredStrict -and $weeksDec3[6].activated7dFiltered -eq 10) 'the newest complete week keeps its report row but its 7-day numbers are null until final'
+        $first = Add-WeeklyRows $csv $weeksDec3
         $bytes1 = [IO.File]::ReadAllBytes($csv)
         $lines1 = @([IO.File]::ReadAllText($csv) -split "`r?`n" | Where-Object { $_ })
-        & $check ($first -eq 8 -and $lines1.Count -eq 9 -and $lines1[0] -eq ($WeeklyColumns -join ',')) 'a missing weekly file is created with a header and one row per complete week'
-        & $check ($lines1[8] -eq '2026-11-22,31,19,16,5,8,33,28,23,,21,26,' -and $lines1[1] -match '^2026-10-04,20,12,10,3,5,30,25,20,6,14,23,7$') 'a week without its 7 days leaves the 7-day columns empty'
-        $second = Add-WeeklyRows $csv $gweeks
+        & $check ($first -eq 7 -and $lines1.Count -eq 8 -and $lines1[0] -eq ($WeeklyColumns -join ',')) 'a missing weekly file is created with a header and one row per week whose 7 days have elapsed'
+        & $check ($lines1[7] -match '^2026-11-15,' -and -not ($lines1 | Where-Object { $_ -like '2026-11-22,*' }) -and $lines1[1] -match '^2026-10-04,20,12,10,3,5,30,25,20,6,14,23,7$') 'with To 2026-12-03 the week of 2026-11-22 (7 days end 2026-12-06) is not appended'
+        $second = Add-WeeklyRows $csv $weeksDec3
         & $check ($second -eq 0 -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($csv)) -eq [Convert]::ToBase64String($bytes1)) 'a second run appends nothing and leaves the file byte-identical'
+        $third = Add-WeeklyRows $csv $weeksDec7
+        $bytes3 = [IO.File]::ReadAllBytes($csv)
+        $lines3 = @([IO.File]::ReadAllText($csv) -split "`r?`n" | Where-Object { $_ })
+        & $check ($third -eq 1 -and $lines3.Count -eq 9 -and $lines3[8] -eq '2026-11-22,31,19,16,5,8,33,28,23,7,21,26,8' -and -not ($lines3 | Where-Object { $_ -like '2026-11-29,*' })) 'a later run with To 2026-12-07 appends the week of 2026-11-22 with final 7-day numbers and not the still open 2026-11-29'
+        & $check ($bytes3.Length -gt $bytes1.Length -and [Convert]::ToBase64String($bytes3, 0, $bytes1.Length) -eq [Convert]::ToBase64String($bytes1)) 'earlier rows stay byte-identical when a later week is appended'
+        & $check ((Add-WeeklyRows $csv $weeksDec7) -eq 0 -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($csv)) -eq [Convert]::ToBase64String($bytes3)) 'a third identical run appends nothing'
 
         $csv2 = Join-Path $growthDir 'existing.csv'
         $seed = ($WeeklyColumns -join ',') + "`n" + '2026-11-08,1,1,1,1,1,1,1,1,1,1,1,1' + "`n" + '2026-10-04,9,9,9,9,9,9,9,9,9,9,9,9'
@@ -1485,7 +1513,7 @@ function Invoke-SelfTest
         $afterBytes = [IO.File]::ReadAllBytes($csv2)
         $prefixSame = $afterBytes.Length -gt $seedBytes.Length -and [Convert]::ToBase64String($afterBytes, 0, $seedBytes.Length) -eq [Convert]::ToBase64String($seedBytes)
         $afterText = [IO.File]::ReadAllText($csv2)
-        & $check ($added -eq 6 -and $prefixSame -and $afterText.Contains('2026-11-08,1,1,1,1,1,1,1,1,1,1,1,1') -and $afterText.Contains('2026-10-04,9,9') -and @($afterText -split "`n" | Where-Object { $_ -like '2026-10-04,*' }).Count -eq 1) 'existing rows stay untouched and only the missing weeks are appended'
+        & $check ($added -eq 5 -and $prefixSame -and $afterText.Contains('2026-11-08,1,1,1,1,1,1,1,1,1,1,1,1') -and $afterText.Contains('2026-10-04,9,9') -and @($afterText -split "`n" | Where-Object { $_ -like '2026-10-04,*' }).Count -eq 1) 'existing rows stay untouched and only the missing weeks are appended'
         $afterBytes2 = [IO.File]::ReadAllBytes($csv2)
         $again = Add-WeeklyRows $csv2 $gweeks
         & $check ($again -eq 0 -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($csv2)) -eq [Convert]::ToBase64String($afterBytes2)) 'appending to an existing file is idempotent'
