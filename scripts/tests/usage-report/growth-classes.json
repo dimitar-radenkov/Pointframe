@@ -1,0 +1,1 @@
+{"tables":[{"name":"PrimaryResult","columns":[{"name":"cls","type":"string"},{"name":"ids","type":"long"},{"name":"activated","type":"long"}],"rows":[["cluster",40,12],["filtered",300,90],["owner_like",5,4],["sandbox_like",80,0]]}]}

@@ -1,0 +1,1 @@
+{"tables":[{"name":"PrimaryResult","columns":[{"name":"roleIds","type":"long"},{"name":"substringIds","type":"long"},{"name":"locationIds","type":"long"},{"name":"ownerLikeIds","type":"long"}],"rows":[[2,3,4,5]]}]}
