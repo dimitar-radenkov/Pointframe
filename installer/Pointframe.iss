@@ -39,7 +39,10 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}
 AppUpdatesURL={#AppURL}
 DefaultDirName={autopf}\{#AppName}
+DisableWelcomePage=yes
+DisableDirPage=yes
 DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
 AllowNoIcons=yes
 LicenseFile=
 OutputDir=output
@@ -60,7 +63,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "startupicon"; Description: "Start automatically with Windows"; GroupDescription: "Startup:"
-Name: "ffmpeg"; Description: "Download ffmpeg for MP4 recording and GIF export (~80 MB, recommended)"; GroupDescription: "Optional components:"; Flags: checkedonce
+Name: "ffmpeg"; Description: "Screen recording support (ffmpeg, ~80 MB)"; GroupDescription: "Optional components:"; Flags: checkedonce
 Name: "whispermodel"; Description: "Download English speech model for recording transcripts (~141 MB)"; GroupDescription: "Optional components:"; Flags: unchecked
 
 [Files]
@@ -94,6 +97,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Filename: "{app}\{#AppExeName}"; \
   Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; \
   Flags: nowait postinstall skipifsilent
+; First-install /SILENT launch only. Interactive installs and upgrades use the
+; postinstall checkbox above; /VERYSILENT and managed session-0 installs do not launch.
+Filename: "{app}\{#AppExeName}"; \
+  Flags: nowait runasoriginaluser skipifnotsilent; \
+  Check: ShouldLaunchAfterSilentInstallCheck
 
 [UninstallDelete]
 Type: files; Name: "{app}\ffmpeg.exe"
@@ -104,9 +112,139 @@ Type: filesandordirs; Name: "{app}\models"
 Filename: "taskkill.exe"; Parameters: "/f /im {#AppExeName}"; Flags: runhidden
 
 [Code]
+type
+  TSidAndAttributes = record
+    Sid: Cardinal;
+    Attributes: Cardinal;
+  end;
+  TTokenUser = record
+    User: TSidAndAttributes;
+    SidBytes: array[0..67] of Byte;
+  end;
+
 var
   DownloadPage: TDownloadWizardPage;
   FfmpegInfoPage: TWizardPage;
+  AppWasInstalledBeforeSetup: Boolean;
+  InteractiveUserSession: Boolean;
+  SetupIsLocalSystem: Boolean;
+
+function GetCurrentProcessId: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function ProcessIdToSessionId(ProcessId: Cardinal; var SessionId: Cardinal): Boolean;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+function CurrentProcessHasInteractiveUser: Boolean;
+var
+  SessionId: Cardinal;
+begin
+  Result := ProcessIdToSessionId(GetCurrentProcessId, SessionId) and (SessionId <> 0);
+end;
+
+function GetCurrentProcess: THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall';
+
+function OpenProcessToken(ProcessHandle: THandle; DesiredAccess: Cardinal;
+  var TokenHandle: THandle): Boolean;
+  external 'OpenProcessToken@advapi32.dll stdcall';
+
+function GetTokenInformation(TokenHandle: THandle; TokenInformationClass: Integer;
+  var TokenInformation: TTokenUser; TokenInformationLength: Cardinal;
+  var ReturnLength: Cardinal): Boolean;
+  external 'GetTokenInformation@advapi32.dll stdcall';
+
+function ConvertStringSidToSidW(const StringSid: String; var Sid: Cardinal): Boolean;
+  external 'ConvertStringSidToSidW@advapi32.dll stdcall';
+
+function EqualSid(Sid1, Sid2: Cardinal): Boolean;
+  external 'EqualSid@advapi32.dll stdcall';
+
+function LocalFree(Memory: Cardinal): Cardinal;
+  external 'LocalFree@kernel32.dll stdcall';
+
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ A 32-bit TOKEN_USER header is 8 bytes; the buffer also needs up to 68 SID bytes. }
+function CurrentProcessIsLocalSystem: Boolean;
+var
+  TokenHandle: THandle;
+  TokenUser: TTokenUser;
+  ReturnLength: Cardinal;
+  SystemSid: Cardinal;
+begin
+  { Fail closed: only a confirmed non-SYSTEM token permits silent auto-launch. }
+  Result := True;
+  TokenHandle := 0;
+  SystemSid := 0;
+  if not OpenProcessToken(GetCurrentProcess, 8, TokenHandle) then
+    Exit;
+  try
+    if not ConvertStringSidToSidW('S-1-5-18', SystemSid) then
+      Exit;
+    try
+      ReturnLength := 0;
+      if not GetTokenInformation(TokenHandle, 1, TokenUser,
+        SizeOf(TokenUser), ReturnLength) then
+        Exit;
+      Result := EqualSid(TokenUser.User.Sid, SystemSid);
+    finally
+      LocalFree(SystemSid);
+    end;
+  finally
+    CloseHandle(TokenHandle);
+  end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  { Snapshot the uninstall key and user session before Setup copies any files. }
+  AppWasInstalledBeforeSetup := RegKeyExists(
+    HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{67DE561D-F02A-4E9F-AF4A-44D98A092D54}_is1');
+  InteractiveUserSession := CurrentProcessHasInteractiveUser;
+  SetupIsLocalSystem := CurrentProcessIsLocalSystem;
+  Result := True;
+end;
+
+function HasCommandLineParameter(const Parameter: String): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+    if CompareText(ParamStr(Index), Parameter) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+{ Launch decision table:
+  silent | /VERYSILENT | installed before | interactive session | LocalSystem | launch
+  no     | any         | any              | any                  | any         | no (Finish checkbox controls launch)
+  yes    | yes         | any              | any                  | any         | no
+  yes    | no          | yes              | any                  | any         | no
+  yes    | no          | no               | no                   | any         | no
+  yes    | no          | no               | yes                  | yes         | no
+  yes    | no          | no               | yes                  | no          | yes
+}
+function ShouldLaunchAfterSilentInstall(const IsSilent, IsVerySilent,
+  WasInstalledBefore, HasInteractiveUser, IsLocalSystem: Boolean): Boolean;
+begin
+  Result := IsSilent and not IsVerySilent and not WasInstalledBefore and
+    HasInteractiveUser and not IsLocalSystem;
+end;
+
+function ShouldLaunchAfterSilentInstallCheck: Boolean;
+begin
+  Result := ShouldLaunchAfterSilentInstall(
+    WizardSilent,
+    HasCommandLineParameter('/VERYSILENT'),
+    AppWasInstalledBeforeSetup,
+    InteractiveUserSession,
+    SetupIsLocalSystem);
+end;
 
 function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
 begin
@@ -126,9 +264,9 @@ begin
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 
   FfmpegInfoPage := CreateCustomPage(
-    wpSelectDir,
-    'Required recording dependency',
-    'Pointframe requires ffmpeg for MP4 recording and GIF export.');
+    wpSelectTasks,
+    'Screen recording will be unavailable',
+    'You can add ffmpeg later to enable MP4 recording and GIF export.');
 
   InfoText := TNewStaticText.Create(FfmpegInfoPage.Surface);
   InfoText.Parent := FfmpegInfoPage.Surface;
@@ -139,9 +277,13 @@ begin
   InfoText.AutoSize := False;
   InfoText.WordWrap := True;
   InfoText.Caption :=
-    'Pointframe now records to MP4 only.' + #13#10#13#10 +
-    'ffmpeg is required because the app streams raw screen frames to ffmpeg for video encoding, and the same executable is also used for GIF export.' + #13#10#13#10 +
-    'You can continue without ffmpeg, but MP4 recording and GIF export will be unavailable until ffmpeg.exe is installed next to the app or available on PATH.';
+    'Without ffmpeg, screen recording to MP4 and GIF export will be unavailable.' + #13#10#13#10 +
+    'You can add ffmpeg later by installing it next to Pointframe as ffmpeg.exe or making it available on PATH.';
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = FfmpegInfoPage.ID) and WizardIsTaskSelected('ffmpeg');
 end;
 
 // Each optional component downloads in its own pass so a failure is always
