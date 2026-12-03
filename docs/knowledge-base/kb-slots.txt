@@ -139,7 +139,7 @@ When runtime behavior changes, run the real app: `pwsh scripts/desktop-tests.ps1
 <!-- /slot:required-checks -->
 
 <!-- slot:serial-note -->
- Every merge evaluates release impact; affected trains publish after qualification.
+ Every merge evaluates release impact; selected trains publish after qualification.
 <!-- /slot:serial-note -->
 
 <!-- slot:pin-policy -->

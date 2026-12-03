@@ -1,5 +1,5 @@
 {
-  "description": "One row per class and per notable path: expected class, trains (comma list, empty for none) and desktop qualification. 'unclassified' rows must be rejected by every rule.",
+  "description": "One row per class and notable path: expected class, its raw class-to-train mapping, and independent desktop qualification. 'unclassified' rows must be rejected by every rule.",
   "cases": [
     { "path": "Pointframe/Views/OverlayWindow.xaml.cs", "class": "desktop", "trains": "desktop", "qualification": false },
     { "path": "installer/Pointframe.iss", "class": "desktop", "trains": "desktop", "qualification": false },
@@ -40,6 +40,7 @@
     { "path": "packaging/directory-submissions/mcp-so-issue.txt", "class": "none", "trains": "", "qualification": false },
     { "path": "packaging/test-mcp-stdio.ps1", "class": "none", "trains": "", "qualification": false },
     { "path": "release/refresh-aliases.marker", "class": "desktop", "trains": "desktop", "qualification": true },
+    { "path": "release/desktop-release.marker", "class": "desktop", "trains": "desktop", "qualification": true },
     { "path": "release\\refresh-aliases.marker", "class": "desktop", "trains": "desktop", "qualification": true },
     { "path": "strange-new-root/file.txt", "class": "unclassified" },
     { "path": "release/other.marker", "class": "unclassified" },

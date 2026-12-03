@@ -5,5 +5,12 @@ alias lag check reports that they are stale, the coordinator opens a refresh pul
 `release/refresh-aliases.marker`. That marker selects the desktop train and requires the normal desktop qualification.
 The merge then publishes a desktop release with the existing versioned agent pair copied byte for byte into the aliases.
 
-Do not commit the marker itself as part of this documentation change. A marker change belongs in a separate refresh pull
-request so it gets its own version and qualification.
+## Intentional desktop release marker
+
+Desktop and shared application changes merge without publishing a desktop release. To request a planned desktop release,
+the coordinator changes `release/desktop-release.marker` in the release pull request. The merge selects the desktop train,
+includes all desktop changes since the last successful desktop release, and requires normal desktop qualification. Security
+releases can be selected with the security label without changing this marker.
+
+Do not change either marker for an ordinary documentation update. A marker change is a release request and publishes the
+desktop train on merge.

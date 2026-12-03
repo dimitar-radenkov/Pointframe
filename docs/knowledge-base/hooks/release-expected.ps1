@@ -7,7 +7,7 @@ commit, so ship does not wait 20 minutes for a release that never comes.
 
 It repeats the train selection of cd.yml ("Compute and gate release plan"): the complete paged GitHub release list, then
 scripts/release-impact.ps1 of the main checkout on "<MergeCommit>~1".."<MergeCommit>" with -ReleasesFile and -PlanOut, and a train is
-selected when plan.perTrain.<train>.selected is true (each train is compared with its own last complete release, so a train whose
+selected when plan.perTrain.<train>.selected is true (the merged security label is passed as -Security, matching CD; each train is compared with its own last complete release, so a train whose
 publication failed, or that has no complete release yet, is selected again). It prints exactly one line:
 
   RELEASE none - <reason>   no train is selected
@@ -58,6 +58,11 @@ try
     }
     finally { Pop-Location }
 
+    $pulls = @(& gh api "repos/$repo/commits/$MergeCommit/pulls" 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw "could not read merged PR labels for $MergeCommit`: $($pulls -join ' ')" }
+    try { $security = @(($pulls -join "`n") | ConvertFrom-Json | ForEach-Object { $_.labels } | Where-Object { $_.name -eq 'security' }).Count -gt 0 }
+    catch { throw "could not parse merged PR labels for $MergeCommit`: $($_.Exception.Message)" }
+
     $tagCommits = @{}
     $remoteTags = @(& git -C $Root ls-remote --tags origin 2>&1 | ForEach-Object { [string]$_ })
     if ($LASTEXITCODE -ne 0) { throw "git ls-remote --tags failed: $(($remoteTags | Select-Object -Last 2) -join ' ')" }
@@ -80,7 +85,9 @@ try
     $releasesFile = Join-Path $work 'releases.json'
     $planFile = Join-Path $work 'plan.json'
     ConvertTo-Json -InputObject $all.ToArray() -Depth 10 | Set-Content -LiteralPath $releasesFile -Encoding utf8NoBOM
-    $impact = @(& pwsh -NoProfile -File $script -Base "$MergeCommit~1" -Head $MergeCommit -ReleasesFile $releasesFile -PlanOut $planFile 2>&1 | ForEach-Object { [string]$_ })
+    $impactArguments = @('-Base', "$MergeCommit~1", '-Head', $MergeCommit, '-ReleasesFile', $releasesFile, '-PlanOut', $planFile)
+    if ($security) { $impactArguments += '-Security' }
+    $impact = @(& pwsh -NoProfile -File $script @impactArguments 2>&1 | ForEach-Object { [string]$_ })
     if ($LASTEXITCODE -ne 0) { throw "release-impact exited $LASTEXITCODE`: $(($impact | Select-Object -Last 3) -join ' ')" }
     $plan = Get-Content -LiteralPath $planFile -Raw | ConvertFrom-Json
     $selected = @(foreach ($train in @('desktop', 'agent'))

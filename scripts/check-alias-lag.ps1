@@ -92,25 +92,25 @@ function Get-AliasLagResult
     }
     if (-not $source)
     {
-        return [ordered]@{ status = 'alert'; sourceVersion = $null; newestAgentVersion = $(if ($agentReleases.Count) { (ConvertTo-ReleaseVersion ([string]$agentReleases[0].tag_name)).ToString() } else { $null }); oldestUnreflectedRelease = $null; ageHours = $null; thresholdHours = 168; reasons = @('Latest alias SHA-256 does not identify a complete published agent release.') }
+        return [ordered]@{ status = 'alert'; sourceVersion = $null; newestAgentVersion = $(if ($agentReleases.Count) { (ConvertTo-ReleaseVersion ([string]$agentReleases[0].tag_name)).ToString() } else { $null }); oldestUnreflectedRelease = $null; ageHours = $null; thresholdHours = 336; reasons = @('Latest alias SHA-256 does not identify a complete published agent release.') }
     }
     $newestVersion = if ($agentReleases.Count) { (ConvertTo-ReleaseVersion ([string]$agentReleases[0].tag_name)).ToString() } else { $sourceVersion }
     $newer = @($agentReleases | Where-Object { (ConvertTo-ReleaseVersion ([string]$_.tag_name)) -gt [version]$sourceVersion } | Sort-Object { ConvertTo-ReleaseVersion ([string]$_.tag_name) })
     if ($newer.Count -eq 0)
     {
-        return [ordered]@{ status = 'ok'; sourceVersion = $sourceVersion; newestAgentVersion = $newestVersion; oldestUnreflectedRelease = $null; ageHours = 0; thresholdHours = 168; reasons = @() }
+        return [ordered]@{ status = 'ok'; sourceVersion = $sourceVersion; newestAgentVersion = $newestVersion; oldestUnreflectedRelease = $null; ageHours = 0; thresholdHours = 336; reasons = @() }
     }
     $oldest = $newer[0]
     $oldestVersion = (ConvertTo-ReleaseVersion ([string]$oldest.tag_name)).ToString()
     $publishedText = [string](Get-ModelProperty $oldest 'published_at' '')
     if (-not $publishedText)
     {
-        return [ordered]@{ status = 'alert'; sourceVersion = $sourceVersion; newestAgentVersion = $newestVersion; oldestUnreflectedRelease = $oldestVersion; ageHours = $null; thresholdHours = 168; reasons = @('The oldest unreflected agent release has no published_at timestamp.') }
+        return [ordered]@{ status = 'alert'; sourceVersion = $sourceVersion; newestAgentVersion = $newestVersion; oldestUnreflectedRelease = $oldestVersion; ageHours = $null; thresholdHours = 336; reasons = @('The oldest unreflected agent release has no published_at timestamp.') }
     }
     $ageHours = [Math]::Max(0, ($NowUtc - [DateTime]::Parse($publishedText).ToUniversalTime()).TotalHours)
     $security = $false
     foreach ($release in $newer) { if (Test-ReleaseSecurityMark $Gh $Repository $release) { $security = $true } }
-    $threshold = if ($security) { 24 } else { 168 }
+    $threshold = if ($security) { 24 } else { 336 }
     $reasons = @()
     if ($security) { $reasons += 'At least one unreflected agent release is marked security.' }
     if ($ageHours -ge $threshold) { $reasons += "Alias lag is at or above the $threshold-hour threshold." }
@@ -164,12 +164,12 @@ function New-LagFixtureModel
     }
     $newerAt = switch ($Case.case)
     {
-        'lag-six-days' { $now.AddDays(-6) }
-        'lag-eight-days' { $now.AddDays(-8) }
+        'lag-thirteen-days' { $now.AddDays(-13) }
+        'lag-fifteen-days' { $now.AddDays(-15) }
         'security-25-hours' { $now.AddHours(-25) }
         'security-23-hours' { $now.AddHours(-23) }
-        'pagination' { $now.AddDays(-8) }
-        default { $now.AddDays(-8) }
+        'pagination' { $now.AddDays(-15) }
+        default { $now.AddDays(-15) }
     }
     $newer = [pscustomobject]@{
         tag_name = 'v1.1.0'; draft = $false; prerelease = $false; published_at = $newerAt.ToString('yyyy-MM-ddTHH:mm:ssZ'); target_commitish = ('b' * 40)
@@ -225,7 +225,7 @@ function Invoke-LagSelfTest
         }
         finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    Write-Host "check-alias-lag self-test passed: $cases fixture(s), paging, source identification, and 24 h/7 day thresholds."
+    Write-Host "check-alias-lag self-test passed: $cases fixture(s), paging, source identification, and 24 h/14 day thresholds."
     return 0
 }
 
