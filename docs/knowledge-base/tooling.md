@@ -108,7 +108,7 @@ The rules:
 - The normal `[Run]` entry keeps the checked Finish-page `Launch Pointframe` option and skips silent setup, so interactive reinstall and upgrade behavior stays as it was. A separate `nowait runasoriginaluser skipifnotsilent` entry auto-launches only when `ShouldLaunchAfterSilentInstall` approves a first `/SILENT` install in a nonzero interactive session running as a non-SYSTEM account. `/VERYSILENT`, an existing uninstall key captured in `InitializeSetup`, session 0, or LocalSystem suppresses that launch. `/SUPPRESSMSGBOXES` and `/NORESTART` do not affect the decision.
 - Launch decision table (`WizardSilent`, explicit `/VERYSILENT` argument, uninstall key present before setup, current process session ID > 0, current account is LocalSystem):
 
-  | Silent | `/VERYSILENT` | Previously installed | Interactive session | Auto-launch |
+  | Silent | `/VERYSILENT` | Previously installed | Interactive session | LocalSystem | Auto-launch |
   |---|---|---|---|---|---|
   | No | Any | Any | Any | Any | No; Finish checkbox controls it |
   | Yes | Yes | Any | Any | Any | No |

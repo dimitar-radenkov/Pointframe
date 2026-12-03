@@ -112,6 +112,16 @@ Type: filesandordirs; Name: "{app}\models"
 Filename: "taskkill.exe"; Parameters: "/f /im {#AppExeName}"; Flags: runhidden
 
 [Code]
+type
+  TSidAndAttributes = record
+    Sid: Cardinal;
+    Attributes: Cardinal;
+  end;
+  TTokenUser = record
+    User: TSidAndAttributes;
+    SidBytes: array[0..67] of Byte;
+  end;
+
 var
   DownloadPage: TDownloadWizardPage;
   FfmpegInfoPage: TWizardPage;
@@ -132,13 +142,59 @@ begin
   Result := ProcessIdToSessionId(GetCurrentProcessId, SessionId) and (SessionId <> 0);
 end;
 
+function GetCurrentProcess: THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall';
+
+function OpenProcessToken(ProcessHandle: THandle; DesiredAccess: Cardinal;
+  var TokenHandle: THandle): Boolean;
+  external 'OpenProcessToken@advapi32.dll stdcall';
+
+function GetTokenInformation(TokenHandle: THandle; TokenInformationClass: Integer;
+  var TokenInformation: TTokenUser; TokenInformationLength: Cardinal;
+  var ReturnLength: Cardinal): Boolean;
+  external 'GetTokenInformation@advapi32.dll stdcall';
+
+function ConvertStringSidToSidW(const StringSid: String; var Sid: Cardinal): Boolean;
+  external 'ConvertStringSidToSidW@advapi32.dll stdcall';
+
+function EqualSid(Sid1, Sid2: Cardinal): Boolean;
+  external 'EqualSid@advapi32.dll stdcall';
+
+function LocalFree(Memory: Cardinal): Cardinal;
+  external 'LocalFree@kernel32.dll stdcall';
+
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ A 32-bit TOKEN_USER header is 8 bytes; the buffer also needs up to 68 SID bytes. }
 function CurrentProcessIsLocalSystem: Boolean;
 var
-  UserName: String;
+  TokenHandle: THandle;
+  TokenUser: TTokenUser;
+  ReturnLength: Cardinal;
+  SystemSid: Cardinal;
 begin
-  UserName := GetUserNameString;
-  Result := (CompareText(UserName, 'SYSTEM') = 0) or
-    (CompareText(UserName, 'NT AUTHORITY\SYSTEM') = 0);
+  { Fail closed: only a confirmed non-SYSTEM token permits silent auto-launch. }
+  Result := True;
+  TokenHandle := 0;
+  SystemSid := 0;
+  if not OpenProcessToken(GetCurrentProcess, 8, TokenHandle) then
+    Exit;
+  try
+    if not ConvertStringSidToSidW('S-1-5-18', SystemSid) then
+      Exit;
+    try
+      ReturnLength := 0;
+      if not GetTokenInformation(TokenHandle, 1, TokenUser,
+        SizeOf(TokenUser), ReturnLength) then
+        Exit;
+      Result := EqualSid(TokenUser.User.Sid, SystemSid);
+    finally
+      LocalFree(SystemSid);
+    end;
+  finally
+    CloseHandle(TokenHandle);
+  end;
 end;
 
 function InitializeSetup: Boolean;
