@@ -175,7 +175,9 @@ function New-LagFixtureModel
         tag_name = 'v1.1.0'; draft = $false; prerelease = $false; published_at = $newerAt.ToString('yyyy-MM-ddTHH:mm:ssZ'); target_commitish = ('b' * 40)
         assets = @(Get-TrainAssetNames '1.1.0' @('agent') | ForEach-Object { [pscustomobject]@{ name = $_ } })
     }
-    $latest = [pscustomobject]@{ tag_name = 'v2.0.0'; draft = $false; prerelease = $false; published_at = '2026-10-20T12:00:00Z'; assets = @([pscustomobject]@{ name = 'Pointframe-2.0.0-x64-Setup.exe' }) }
+    $latestNames = @('Pointframe-2.0.0-x64-Setup.exe')
+    if ($Case.case -eq 'latest-with-installer-alias') { $latestNames += @(Get-DesktopInstallerAliasAssetNames) }
+    $latest = [pscustomobject]@{ tag_name = 'v2.0.0'; draft = $false; prerelease = $false; published_at = '2026-10-20T12:00:00Z'; assets = @($latestNames | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
     $aliasHash = if ($Case.case -eq 'source-unidentifiable') { $unmatchedHash } else { $sourceHash }
     $checksums = @{
         'v2.0.0/Pointframe.Cli-win-x64.zip.sha256' = "$aliasHash  Pointframe.Cli-win-x64.zip"
@@ -185,7 +187,7 @@ function New-LagFixtureModel
     $security = @{}
     if ($Case.case -in @('security-25-hours', 'security-23-hours')) { $security[('b' * 40)] = @([pscustomobject]@{ labels = @([pscustomobject]@{ name = 'security' }) }) }
     $pageList = [Collections.Generic.List[object]]::new()
-    if ($Case.case -eq 'aliases-current') { $pageList.Add([object[]]@($source)) }
+    if ($Case.case -in @('aliases-current', 'latest-with-installer-alias')) { $pageList.Add([object[]]@($source)) }
     elseif ($Case.case -eq 'pagination')
     {
         $filler = @((1..100 | ForEach-Object { [pscustomobject]@{ tag_name = "draft-$($_)"; draft = $true; prerelease = $false; published_at = '' ; assets = @() } }))

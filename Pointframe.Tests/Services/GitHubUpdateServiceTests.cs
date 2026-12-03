@@ -108,6 +108,36 @@ public sealed class GitHubUpdateServiceTests
     }
 
     [Fact]
+    public async Task NewerVersionAvailable_ChoosesVersionedInstallerOverStableInstallerAlias()
+    {
+        const string Json = """
+            {
+              "tag_name": "v999.0.0",
+              "assets": [
+                {
+                  "name": "Pointframe-x64-Setup.exe.sha256",
+                  "browser_download_url": "https://github.com/dimitar-radenkov/Pointframe/releases/download/v999.0.0/Pointframe-x64-Setup.exe.sha256"
+                },
+                {
+                  "name": "Pointframe-x64-Setup.exe",
+                  "browser_download_url": "https://github.com/dimitar-radenkov/Pointframe/releases/download/v999.0.0/Pointframe-x64-Setup.exe"
+                },
+                {
+                  "name": "Pointframe-999.0.0-x64-Setup.exe",
+                  "browser_download_url": "https://github.com/dimitar-radenkov/Pointframe/releases/download/v999.0.0/Pointframe-999.0.0-x64-Setup.exe"
+                }
+              ]
+            }
+            """;
+
+        var result = await CreateService(Json).CheckForUpdates();
+
+        Assert.Equal(
+            "https://github.com/dimitar-radenkov/Pointframe/releases/download/v999.0.0/Pointframe-999.0.0-x64-Setup.exe",
+            result.DownloadUrl);
+    }
+
+    [Fact]
     public async Task InvalidTagFormat_ReturnsNoUpdate()
     {
         const string Json = """

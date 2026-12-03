@@ -42,7 +42,7 @@ jobs:
           # Historical SnippingTool manifests remain intact.
           - identifier: DimitarRadenkov.Pointframe
             train: desktop
-            installers-regex: 'x64-Setup\.exe$'
+            installers-regex: '^Pointframe-[0-9]+\.[0-9]+\.[0-9]+-x64-Setup\.exe$'
           # Portable zip with a `pointframe` command alias. The versioned asset only, never
           # the stable Pointframe.Cli-win-x64.zip alias, copied from an agent pair by desktop releases; copies may have identical content.
           - identifier: DimitarRadenkov.Pointframe.Cli

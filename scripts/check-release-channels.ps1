@@ -495,10 +495,40 @@ function Get-WingetPackageIds
     return @($ids)
 }
 
+function Get-WingetInstallersRegex
+{
+    # The single-quoted installers-regex of one matrix entry, read from the workflow text.
+    param([string]$WorkflowPath, [string]$Identifier)
+
+    $inEntry = $false
+    foreach ($line in Get-Content -LiteralPath $WorkflowPath)
+    {
+        if ($line -match '^\s*-\s*identifier:\s*(\S+)\s*$')
+        {
+            $inEntry = $Matches[1] -ceq $Identifier
+            continue
+        }
+
+        if ($inEntry -and $line -match "^\s*installers-regex:\s*'(.*)'\s*$")
+        {
+            return $Matches[1].Replace("''", "'")
+        }
+    }
+
+    throw "No installers-regex for $Identifier in $WorkflowPath."
+}
+
 function Get-ExpectedAssets
 {
     param([string]$WorkflowPath, [string]$Version, [string[]]$Trains = @('desktop', 'agent'))
     return @(Get-TrainAssetNames $Version $Trains)
+}
+
+function Get-LegacyExpectedAssets
+{
+    # The -Version path observes releases that may predate the installer alias pair, so it never requires it.
+    param([string]$Version, [string[]]$Trains = @('desktop', 'agent'))
+    return @(Get-HistoricalTrainAssetNames $Version $Trains)
 }
 
 function Get-RegistryServerName
@@ -632,11 +662,43 @@ function Test-ChannelFixtures
         throw "Winget package ids were not read from winget-release.yml: [$($ids -join ', ')]."
     }
 
+    $must = { param([string]$Name, [bool]$Condition) if (-not $Condition) { throw "Self-test assertion failed: $Name" } }
     $assets = Get-ExpectedAssets (Join-Path $workflowDirectory 'cd.yml') '1.2.3'
-    if ($assets.Count -ne 10)
+    if ($assets.Count -ne 12)
     {
-        throw "The shared asset list must contain 10 assets for both trains, got $($assets.Count)."
+        throw "The shared asset list must contain 12 assets for both trains, got $($assets.Count)."
     }
+    $pair = @('Pointframe-x64-Setup.exe', 'Pointframe-x64-Setup.exe.sha256')
+    $desktopNames = @(Get-TrainAssetNames '1.2.3' @('desktop'))
+    $agentNames = @(Get-TrainAssetNames '1.2.3' @('agent'))
+    & $must 'train-asset-names-desktop-has-7-including-the-pair' ($desktopNames.Count -eq 7 -and @($pair | Where-Object { $_ -cin $desktopNames }).Count -eq 2 -and 'Pointframe-1.2.3-x64-Setup.exe' -cin $desktopNames)
+    & $must 'train-asset-names-agent-has-5-without-the-pair' ($agentNames.Count -eq 5 -and @($pair | Where-Object { $_ -cin $agentNames }).Count -eq 0)
+    & $must 'train-asset-names-both-trains-give-12' (@(Get-TrainAssetNames '1.2.3' @('desktop', 'agent')).Count -eq 12)
+    $desktopFiles = @(Get-ReleaseFileList '' '1.2.3' @('desktop'))
+    & $must 'release-file-list-puts-the-pair-in-packaging-output' (@($desktopFiles | Where-Object { $_.Name -cin $pair -and $_.Train -eq 'desktop' -and $_.Path -ceq "packaging/output/$($_.Name)" }).Count -eq 2)
+    & $must 'release-file-list-keeps-the-versioned-installer-in-installer-output' (@($desktopFiles | Where-Object { $_.Path -ceq 'installer/output/Pointframe-1.2.3-x64-Setup.exe' }).Count -eq 1 -and @($desktopFiles | Where-Object { $_.Path -like 'installer/output/*' }).Count -eq 1)
+
+    $legacy = @(Get-LegacyExpectedAssets '1.2.3')
+    & $must 'legacy-version-path-expects-10-assets-and-never-the-pair' ($legacy.Count -eq 10 -and @($pair | Where-Object { $_ -cin $legacy }).Count -eq 0)
+    $historicalRelease = [pscustomobject]@{ exists = $true; draft = $false; assets = $legacy; expectedAssets = $legacy; cdConclusion = 'success'; cdStatus = 'completed' }
+    & $must 'published-release-without-the-pair-passes-the-legacy-version-path' ((Resolve-ReleaseChannel $historicalRelease).state -eq 'accepted')
+    $freshRelease = [pscustomobject]@{ exists = $true; draft = $false; assets = $assets; expectedAssets = $assets; cdConclusion = 'success'; cdStatus = 'completed' }
+    & $must 'published-release-with-the-pair-passes-the-legacy-version-path' ((Resolve-ReleaseChannel ([pscustomobject]@{ exists = $true; draft = $false; assets = $assets; expectedAssets = $legacy; cdConclusion = 'success'; cdStatus = 'completed' })).state -eq 'accepted' -and (Resolve-ReleaseChannel $freshRelease).state -eq 'accepted')
+    & $must 'new-publication-without-the-pair-fails-the-shared-asset-list' ((Resolve-ReleaseChannel ([pscustomobject]@{ exists = $true; draft = $false; assets = $legacy; expectedAssets = $assets; cdConclusion = 'success'; cdStatus = 'completed' })).state -eq 'failed')
+
+    $historicalDesktop = [pscustomobject]@{ tag_name = 'v1.2.3'; draft = $false; prerelease = $false; published_at = '2026-10-01T00:00:00Z'; assets = @(Get-HistoricalTrainAssetNames '1.2.3' @('desktop')) }
+    $aliasOnly = [pscustomobject]@{ tag_name = 'v1.2.4'; draft = $false; prerelease = $false; published_at = '2026-10-02T00:00:00Z'; assets = $pair }
+    $aliasPlusInstaller = [pscustomobject]@{ tag_name = 'v1.2.5'; draft = $false; prerelease = $false; published_at = '2026-10-03T00:00:00Z'; assets = @(Get-TrainAssetNames '1.2.5' @('desktop')) }
+    & $must 'published-desktop-release-without-the-pair-is-still-a-desktop-release' (Test-TrainRelease $historicalDesktop 'desktop')
+    & $must 'release-whose-only-installer-is-the-alias-is-not-a-desktop-release' (-not (Test-TrainRelease $aliasOnly 'desktop'))
+    & $must 'release-with-versioned-installer-and-pair-is-a-desktop-release' (Test-TrainRelease $aliasPlusInstaller 'desktop')
+    & $must 'desktop-baseline-ignores-an-alias-only-release' ((Get-TrainBaseline @($aliasOnly, $historicalDesktop) 'desktop').tag_name -ceq 'v1.2.3')
+
+    $workflowFile = Join-Path $workflowDirectory 'winget-release.yml'
+    $desktopRegex = Get-WingetInstallersRegex $workflowFile 'DimitarRadenkov.Pointframe'
+    & $must 'winget-desktop-regex-matches-the-versioned-installer' ('Pointframe-6.7.201-x64-Setup.exe' -cmatch $desktopRegex)
+    & $must 'winget-desktop-regex-does-not-match-the-installer-alias' ('Pointframe-x64-Setup.exe' -cnotmatch $desktopRegex)
+    & $must 'winget-desktop-regex-does-not-match-the-alias-checksum' ('Pointframe-x64-Setup.exe.sha256' -cnotmatch $desktopRegex)
     foreach ($required in @('Pointframe-1.2.3-x64-Setup.exe', 'Pointframe.Mcp-1.2.3-win-x64.mcpb', 'Pointframe.Mcp-1.2.3-win-x64.server.json', 'Pointframe.Cli-1.2.3-win-x64.zip'))
     {
         if ($required -notin $assets)
@@ -1128,7 +1190,7 @@ function Get-Channels
         exists = ($null -ne $release)
         draft = [bool](Get-Opt $release 'isDraft' $false)
         assets = @(Get-Opt $release 'assets' @() | ForEach-Object { $_.name })
-        expectedAssets = @(Get-ExpectedAssets (Join-Path $workflowDirectory 'cd.yml') $Version)
+        expectedAssets = @(Get-LegacyExpectedAssets $Version)
         cdConclusion = [string](Get-Opt $cdRun 'conclusion' '')
         cdStatus = [string](Get-Opt $cdRun 'status' '')
     }

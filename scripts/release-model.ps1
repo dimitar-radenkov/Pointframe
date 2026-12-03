@@ -9,6 +9,8 @@ plain names in fixtures). Two trains are recognised by the assets a release carr
 
   desktop  published, numeric v<x.y.z> tag, and Pointframe-<x.y.z>-x64-Setup.exe with the version equal to the tag.
            This is what an installed GitHubUpdateService needs from releases/latest.
+           A new desktop publication also carries Pointframe-x64-Setup.exe and its .sha256 (a byte copy of that installer);
+           releases published before it have no such pair, and it never decides what is a desktop release.
   agent    published, numeric v<x.y.z> tag, Pointframe.Cli-<v>-win-x64.zip, its .sha256 and Pointframe.Mcp-<v>-win-x64.mcpb.
 
 A combined release (a merge that selects both trains) is both. Drafts, prereleases, non-numeric tags and incomplete releases are neither. Order
@@ -96,6 +98,23 @@ function Get-DesktopAliasAssetNames
     )
 }
 
+function Get-DesktopInstallerAliasAssetNames
+{
+    # The stable installer name for download links and its checksum; classification never depends on them.
+    return @(
+        'Pointframe-x64-Setup.exe'
+        'Pointframe-x64-Setup.exe.sha256'
+    )
+}
+
+function Get-DesktopTrainAssetNames
+{
+    # Everything a new desktop publication uploads. Older published desktop releases lack the installer alias pair.
+    param([string]$Version)
+
+    return @(Get-DesktopAssetNames $Version) + @(Get-DesktopInstallerAliasAssetNames) + @(Get-DesktopAliasAssetNames $Version)
+}
+
 function Get-AgentRequiredAssetNames
 {
     param([string]$Version)
@@ -115,7 +134,7 @@ function Get-TrainAssetNames
     foreach ($train in @('desktop', 'agent'))
     {
         if ($train -notin $Trains) { continue }
-        $assets = if ($train -eq 'desktop') { @(Get-DesktopAssetNames $Version) + @(Get-DesktopAliasAssetNames $Version) } else {
+        $assets = if ($train -eq 'desktop') { Get-DesktopTrainAssetNames $Version } else {
             @(
                 (Get-AgentRequiredAssetNames $Version)
                 "Pointframe.Mcp-$Version-win-x64.mcpb.sha256"
@@ -125,6 +144,15 @@ function Get-TrainAssetNames
         foreach ($asset in $assets) { if ($asset -notin $names) { $names.Add($asset) } }
     }
     return $names.ToArray()
+}
+
+function Get-HistoricalTrainAssetNames
+{
+    # What an already published release of these trains is judged against: the new shape without the installer alias pair.
+    param([string]$Version, [string[]]$Trains)
+
+    $pair = @(Get-DesktopInstallerAliasAssetNames)
+    return @(Get-TrainAssetNames $Version $Trains | Where-Object { $_ -cnotin $pair })
 }
 
 function Test-TrainRelease
@@ -233,8 +261,8 @@ function Get-ReleaseFileList
     $files = [System.Collections.Generic.List[object]]::new()
     foreach ($name in Get-TrainAssetNames $Version $Trains)
     {
-        $train = if ($name -in (@(Get-DesktopAssetNames $Version) + @(Get-DesktopAliasAssetNames $Version))) { 'desktop' } else { 'agent' }
-        $directory = if ($train -eq 'desktop' -and $name -like 'Pointframe-*-Setup.exe') { 'installer/output' } else { 'packaging/output' }
+        $train = if ($name -in (Get-DesktopTrainAssetNames $Version)) { 'desktop' } else { 'agent' }
+        $directory = if ($name -in (Get-DesktopAssetNames $Version)) { 'installer/output' } else { 'packaging/output' }
         $files.Add([pscustomobject]@{ Path = (Join-Path $directory $name).Replace('\', '/'); Name = $name; Train = $train })
     }
 

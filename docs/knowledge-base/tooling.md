@@ -79,8 +79,8 @@ Manifest `tests` filters always append `Category!=Integration`; integration test
 
 - none (docs, tests, pin-only): no release;
 - agent only: the five versioned agent assets (CLI zip and `.sha256`, MCPB and `.sha256`, `server.json`), never Latest, no installer, no aliases;
-- desktop only: the installer and the four legacy aliases;
-- both: all ten assets, today's combined shape, with the aliases from this run's agent pair.
+- desktop only: seven assets, the installer, the installer alias pair (`Pointframe-x64-Setup.exe` and its `.sha256`) and the four legacy aliases;
+- both: all twelve assets, with the CLI and MCP aliases from this run's agent pair.
 
 The rules:
 
@@ -131,6 +131,7 @@ The rules:
 
 - `winget/` holds the first manifest of each winget package (`DimitarRadenkov.Pointframe`, `DimitarRadenkov.Pointframe.Cli`). The MCP server is listed in the official MCP Registry, published by CD; see [Packaging and install](features/claude-plugin.md#packaging-and-install).
 - Agent releases carry the immutable versioned CLI/MCP assets; desktop releases (and so GitHub Latest) carry the stable aliases (`Pointframe.Cli-win-x64.zip`, `Pointframe.Mcp-win-x64.mcpb`, and matching `.sha256` files), copied from a qualified agent pair. Use the aliases for `releases/latest/download` links and Shields.io badges; they prevent release-version changes from breaking those links, and may lag the newest agent release by up to 14 days (24 hours for a security fix).
+- Installer alias pair: every new publication that includes the desktop train uploads `Pointframe-x64-Setup.exe`, a byte copy of that same run's `Pointframe-<version>-x64-Setup.exe` made after signing, and `Pointframe-x64-Setup.exe.sha256` (`<sha256>  Pointframe-x64-Setup.exe`). `publish-release.ps1` writes both to `packaging/output` (never `installer/output`, where `installer/test-installer.ps1` picks the newest `Pointframe-*-Setup.exe`) and verifies bytes and checksum before any draft is deleted or created; a failure stops the run. New publications require the pair (draft asset set, post-download hash check, receipt); history does not: a published release without it is complete for a rerun and for `check-release-channels.ps1 -Version`, and it is never backfilled. What counts as a desktop release is unchanged (numeric tag plus the versioned installer, so a release holding only the alias is not one). The winget desktop entry matches only the versioned name (its `installers-regex` is anchored), and the in-app updater still chooses the versioned installer. Notes of a publication that includes the desktop train open with the installer, SmartScreen and first-screenshot lines. The website may use the GitHub `latest/download` link for `Pointframe-x64-Setup.exe` only after a desktop release carrying the alias is Latest.
 - Renaming anything in the delivery path (exe name, installer name, package id) touches the workflows, the installer, the winget manifests, and the updater's asset-name expectation together.
 - `global.json` pins the .NET SDK to 10.0.x (`rollForward: latestFeature`). `setup-dotnet` only installs a version; without the pin, `dotnet` picks the newest SDK on the runner image, and SDK 11's single-file publish drops the Whisper native DLLs from `runtimes\win-x64` that the installer packages.
 - Lesson: A floating action tag moved upstream and broke every release
