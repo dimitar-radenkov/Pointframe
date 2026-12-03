@@ -1,0 +1,66 @@
+{
+  "file": "receipt-desktop-only-installer-alias.json",
+  "description": "A fresh desktop publication lists the installer alias pair (train desktop, known SHA-256) and the release carries both entries; the alias digest equals the versioned installer's.",
+  "kind": "receipt",
+  "expected": "ok",
+  "expectedChannels": {
+    "github-release:desktop": "accepted",
+    "github-release:agent": "not-applicable",
+    "winget:DimitarRadenkov.Pointframe": "accepted",
+    "winget:DimitarRadenkov.Pointframe.Cli": "not-applicable",
+    "mcp-registry": "not-applicable",
+    "plugin-pin": "not-applicable"
+  },
+  "expectedDetails": {
+    "github-release:desktop": "SHA-256 of all 7 assets matches the receipt"
+  },
+  "input": {
+    "wingetIds": ["DimitarRadenkov.Pointframe", "DimitarRadenkov.Pointframe.Cli"],
+    "receipt": {
+      "schemaVersion": 1,
+      "repository": "dimitar-radenkov/Pointframe",
+      "createdUtc": "2026-12-04T10:00:00Z",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "trains": {
+        "desktop": {
+          "selected": true, "version": "6.7.201", "tag": "v6.7.201", "commit": "0123456789abcdef0123456789abcdef01234567", "publication": "published",
+          "aliasSourceVersion": "6.7.199",
+          "assets": [
+            { "name": "Pointframe-6.7.201-x64-Setup.exe", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+            { "name": "Pointframe-x64-Setup.exe", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+            { "name": "Pointframe-x64-Setup.exe.sha256", "sha256": "6666666666666666666666666666666666666666666666666666666666666666" },
+            { "name": "Pointframe.Cli-win-x64.zip", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+            { "name": "Pointframe.Cli-win-x64.zip.sha256", "sha256": "3333333333333333333333333333333333333333333333333333333333333333" },
+            { "name": "Pointframe.Mcp-win-x64.mcpb", "sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+            { "name": "Pointframe.Mcp-win-x64.mcpb.sha256", "sha256": "5555555555555555555555555555555555555555555555555555555555555555" }
+          ]
+        },
+        "agent": { "selected": false }
+      }
+    },
+    "observed": {
+      "release": {
+        "desktop": {
+          "exists": true, "draft": false, "commit": "0123456789abcdef0123456789abcdef01234567", "cdConclusion": "success", "cdStatus": "completed",
+          "assets": ["Pointframe-6.7.201-x64-Setup.exe", "Pointframe-x64-Setup.exe", "Pointframe-x64-Setup.exe.sha256", "Pointframe.Cli-win-x64.zip", "Pointframe.Cli-win-x64.zip.sha256", "Pointframe.Mcp-win-x64.mcpb", "Pointframe.Mcp-win-x64.mcpb.sha256"],
+          "digests": {
+            "Pointframe-6.7.201-x64-Setup.exe": "1111111111111111111111111111111111111111111111111111111111111111",
+            "Pointframe-x64-Setup.exe": "1111111111111111111111111111111111111111111111111111111111111111",
+            "Pointframe-x64-Setup.exe.sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+            "Pointframe.Cli-win-x64.zip": "2222222222222222222222222222222222222222222222222222222222222222",
+            "Pointframe.Cli-win-x64.zip.sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "Pointframe.Mcp-win-x64.mcpb": "4444444444444444444444444444444444444444444444444444444444444444",
+            "Pointframe.Mcp-win-x64.mcpb.sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+          }
+        },
+        "agent": { "exists": true, "draft": false, "commit": "0123456789abcdef0123456789abcdef01234567", "assets": ["would-be-ignored"], "cdConclusion": "success", "cdStatus": "completed" }
+      },
+      "winget": {
+        "DimitarRadenkov.Pointframe": { "workflowConclusion": "success", "prState": "merged" },
+        "DimitarRadenkov.Pointframe.Cli": { "workflowConclusion": "failure", "errorLine": "must be ignored: the agent train is not selected" }
+      },
+      "registry": { "publishFailed": true, "versionPresent": false, "error": "must be ignored" },
+      "plugin": { "current": "1.0.0", "previous": "0.9.0" }
+    }
+  }
+}

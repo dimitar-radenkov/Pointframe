@@ -1,0 +1,10 @@
+{
+  "description": "A release whose only installer is the stable alias is not a desktop release: Latest on it repairs to the highest real desktop release, which predates the alias pair and stays valid.",
+  "releases": [
+    { "tag_name": "v6.8.4", "draft": false, "prerelease": false, "published_at": "2026-10-15T10:00:00Z", "assets": ["Pointframe-x64-Setup.exe", "Pointframe-x64-Setup.exe.sha256"] },
+    { "tag_name": "v6.8.2", "draft": false, "prerelease": false, "published_at": "2026-10-13T10:00:00Z", "assets": ["Pointframe-6.8.2-x64-Setup.exe"] }
+  ],
+  "latestTag": "v6.8.4",
+  "expected": "repair",
+  "repairTarget": "v6.8.2"
+}

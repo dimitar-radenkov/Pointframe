@@ -1,0 +1,46 @@
+{
+  "file": "receipt-installer-alias-missing.json",
+  "description": "A new publication requires the pair: the receipt lists it but the published release lacks Pointframe-x64-Setup.exe.sha256, so the release channel fails.",
+  "kind": "receipt",
+  "expected": "failed",
+  "expectedChannels": {
+    "github-release:desktop": "failed",
+    "github-release:agent": "not-applicable",
+    "winget:DimitarRadenkov.Pointframe": "accepted",
+    "winget:DimitarRadenkov.Pointframe.Cli": "not-applicable",
+    "mcp-registry": "not-applicable",
+    "plugin-pin": "not-applicable"
+  },
+  "expectedDetails": {
+    "github-release:desktop": "missing assets: Pointframe-x64-Setup.exe.sha256"
+  },
+  "input": {
+    "wingetIds": ["DimitarRadenkov.Pointframe", "DimitarRadenkov.Pointframe.Cli"],
+    "receipt": {
+      "schemaVersion": 1,
+      "repository": "dimitar-radenkov/Pointframe",
+      "createdUtc": "2026-12-04T10:00:00Z",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "trains": {
+        "desktop": {
+          "selected": true, "version": "6.7.202", "tag": "v6.7.202", "commit": "0123456789abcdef0123456789abcdef01234567", "publication": "published",
+          "assets": [
+            { "name": "Pointframe-6.7.202-x64-Setup.exe", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+            { "name": "Pointframe-x64-Setup.exe", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+            { "name": "Pointframe-x64-Setup.exe.sha256", "sha256": "6666666666666666666666666666666666666666666666666666666666666666" }
+          ]
+        },
+        "agent": { "selected": false }
+      }
+    },
+    "observed": {
+      "release": {
+        "desktop": {
+          "exists": true, "draft": false, "commit": "0123456789abcdef0123456789abcdef01234567", "cdConclusion": "success", "cdStatus": "completed",
+          "assets": ["Pointframe-6.7.202-x64-Setup.exe", "Pointframe-x64-Setup.exe"]
+        }
+      },
+      "winget": { "DimitarRadenkov.Pointframe": { "workflowConclusion": "success", "prState": "merged" } }
+    }
+  }
+}

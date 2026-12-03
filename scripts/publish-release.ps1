@@ -50,8 +50,8 @@ function Get-PublishTrains
     $assets = @(Get-TrainAssetNames $Version $Trains)
     $result = foreach ($name in $assets)
     {
-        $train = if ($name -in (@(Get-DesktopAssetNames $Version) + @(Get-DesktopAliasAssetNames $Version))) { 'desktop' } else { 'agent' }
-        $path = if ($train -eq 'desktop' -and $name -like 'Pointframe-*-Setup.exe') { "installer/output/$name" } else { "packaging/output/$name" }
+        $train = if ($name -in (Get-DesktopTrainAssetNames $Version)) { 'desktop' } else { 'agent' }
+        $path = if ($name -in (Get-DesktopAssetNames $Version)) { "installer/output/$name" } else { "packaging/output/$name" }
         [pscustomobject]@{ Name = $name; Train = $train; Path = $path }
     }
     return @($result)
@@ -201,6 +201,31 @@ function Copy-AliasSource
     Set-Content -LiteralPath "$mcpAlias.sha256" -Value "$mcpHash  $(Split-Path -Leaf $mcpAlias)" -NoNewline -Encoding utf8NoBOM
 }
 
+function New-InstallerAlias
+{
+    param([string]$Version, [string]$Root)
+    $installer = Join-Path $Root "installer/output/Pointframe-$Version-x64-Setup.exe"
+    if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing selected release asset: installer/output/Pointframe-$Version-x64-Setup.exe" }
+    $out = Join-Path $Root 'packaging/output'
+    New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $aliasName = @(Get-DesktopInstallerAliasAssetNames)[0]
+    $alias = Join-Path $out $aliasName
+    Copy-Item -LiteralPath $installer -Destination $alias -Force
+    $hash = (Get-FileHash -LiteralPath $alias -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$alias.sha256" -Value "$hash  $(Split-Path -Leaf $alias)" -NoNewline -Encoding utf8NoBOM
+    return [pscustomobject]@{ Installer = $installer; Alias = $alias; Checksum = "$alias.sha256" }
+}
+
+function Assert-InstallerAlias
+{
+    param([string]$InstallerPath, [string]$AliasPath, [string]$AliasChecksumPath)
+    $leaf = Split-Path -Leaf $AliasPath
+    $installerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $AliasPath -PathType Leaf)) { throw "Missing installer alias: $AliasPath" }
+    if ((Get-FileHash -LiteralPath $AliasPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $installerHash) { throw "Installer alias $leaf does not equal $(Split-Path -Leaf $InstallerPath)." }
+    if ((Get-ChecksumHash $AliasChecksumPath $leaf) -cne $installerHash) { throw "Installer alias checksum for $leaf does not hold the SHA-256 of $(Split-Path -Leaf $InstallerPath)." }
+}
+
 function Write-PublishResult
 {
     param([string]$Path, $Result)
@@ -228,7 +253,7 @@ function Publish-ReleasePlan
     if ($existing.Count -gt 0 -and -not [bool]$existing[0].draft)
     {
         $assets = @(Get-ReleaseAssetNames $existing[0])
-        $expected = @(Get-TrainAssetNames $Version $selection.Active)
+        $expected = @(Get-HistoricalTrainAssetNames $Version $selection.Active)
         $missing = @($expected | Where-Object { $_ -notin $assets })
         if ($missing.Count -gt 0) { throw "Published release $tag is missing selected assets: $($missing -join ', '). Refusing to upload into a published release." }
         foreach ($train in $selection.Active) { $states[$train] = 'complete' }
@@ -263,6 +288,8 @@ function Publish-ReleasePlan
             Copy-AliasSource $Version $Version $Root $null $Gh $Repository
         }
         else { Copy-AliasSource $Version $aliasSourceVersion $Root $agentRelease $Gh $Repository }
+        $installerAlias = New-InstallerAlias $Version $Root
+        Assert-InstallerAlias $installerAlias.Installer $installerAlias.Alias $installerAlias.Checksum
     }
 
     $files = @(Get-PublishTrains $Version $selection.Active)
@@ -270,7 +297,15 @@ function Publish-ReleasePlan
     {
         if (-not (Test-Path -LiteralPath (Join-Path $Root $file.Path) -PathType Leaf)) { throw "Missing selected release asset: $($file.Path)" }
     }
-    $notes = @("Pointframe $Version", '', "Contains: $($selection.Active -join ' and ') product train(s).")
+    $notes = @()
+    if ('desktop' -in $selection.Active)
+    {
+        $notes += "Windows installer: download Pointframe-$Version-x64-Setup.exe below."
+        $notes += 'If Windows SmartScreen shows "Windows protected your PC", click More info, then Run anyway.'
+        $notes += 'After installing, press Print Screen or click the Pointframe icon in the taskbar tray (under ^ if it is hidden) to take a screenshot.'
+        $notes += ''
+    }
+    $notes += @("Pointframe $Version", '', "Contains: $($selection.Active -join ' and ') product train(s).")
     if ('desktop' -in $selection.Active -and 'agent' -notin $selection.Active) { $notes += "Legacy CLI and MCP aliases are copied from agent release v$aliasSourceVersion." }
     $notes += ''; $notes += 'For the full list of commits, see Compare in this release page.'
 
@@ -337,6 +372,7 @@ function New-FakeGh
         if ($Arguments[0] -eq 'release' -and $Arguments[1] -eq 'create')
         {
             $assets = @($Arguments | Where-Object { $_ -match '\.(exe|zip|sha256|mcpb|json)$' } | ForEach-Object { [pscustomobject]@{ name = Split-Path -Leaf $_ } })
+            $State.notes = [string]$Arguments[[Array]::IndexOf($Arguments, '--notes') + 1]
             $State.draft = [pscustomobject]@{ id = 'draft-1'; tag_name = $Arguments[2]; draft = $true; prerelease = $false; assets = $assets }
             $State.releases.Add($State.draft)
             return $null
@@ -346,7 +382,7 @@ function New-FakeGh
         {
             $name = $Arguments[[Array]::IndexOf($Arguments, '--pattern') + 1]
             $dir = $Arguments[[Array]::IndexOf($Arguments, '--dir') + 1]
-            $asset = Get-ChildItem $State.root -Recurse -File | Where-Object { $_.Name -CEQ $name -and $_.DirectoryName -notlike '*\.alias-source' -and $_.DirectoryName -notlike '*\.draft-validation' } | Select-Object -First 1
+            $asset = Get-ChildItem $State.root -Recurse -File | Where-Object { $_.Name -CEQ $name -and $_.DirectoryName -notlike '*\.alias-source' -and $_.DirectoryName -notlike '*\.existing-alias-source' -and $_.DirectoryName -notlike '*\.draft-validation' } | Select-Object -First 1
             if ($State.badAsset -eq $name) { Set-Content -LiteralPath (Join-Path $dir $name) -Value 'tampered upload' -NoNewline }
             elseif ($asset) { Copy-Item $asset.FullName (Join-Path $dir $name) -Force }
             else { $global:LASTEXITCODE = 1 }
@@ -373,6 +409,17 @@ function Invoke-PublishSelfTest
     $fixtureDirectory = Join-Path $PSScriptRoot 'tests/publish-release'
     $aliasFixture = Get-Content (Join-Path $fixtureDirectory 'alias-source-selection.json') -Raw | ConvertFrom-Json
     $retryFixture = Get-Content (Join-Path $fixtureDirectory 'retry-cases.json') -Raw | ConvertFrom-Json
+    $must = { param([string]$Name, [bool]$Condition) if (-not $Condition) { throw "Self-test assertion failed: $Name" } }
+    # Publish-ReleasePlan resolves New-InstallerAlias through this scope, so a case can damage the pair after it is created.
+    $installerAliasTamper = $null
+    $realNewInstallerAlias = Get-Command New-InstallerAlias -CommandType Function
+    function New-InstallerAlias
+    {
+        param([string]$Version, [string]$Root)
+        $paths = & $realNewInstallerAlias $Version $Root
+        if ($installerAliasTamper) { & $installerAliasTamper $paths }
+        return $paths
+    }
     $root = Join-Path ([IO.Path]::GetTempPath()) "publish-release-$([guid]::NewGuid().ToString('N'))"
     try
     {
@@ -444,10 +491,18 @@ function Invoke-PublishSelfTest
         $cases++
 
         $assets = @(Get-PublishTrains $version @('desktop', 'agent'))
-        if ($assets.Count -ne 10 -or @($assets | Where-Object Train -EQ desktop).Count -ne 5 -or @($assets | Where-Object Train -EQ agent).Count -ne 5) { throw 'Combined assets are not 5 desktop plus 5 agent.' }
-        foreach ($plan in @(@{ trains = @(); count = 0 }, @{ trains = @('agent'); count = 5 }, @{ trains = @('desktop'); count = 5 }, @{ trains = @('desktop', 'agent'); count = 10 }))
+        if ($assets.Count -ne 12 -or @($assets | Where-Object Train -EQ desktop).Count -ne 7 -or @($assets | Where-Object Train -EQ agent).Count -ne 5) { throw 'Combined assets are not 7 desktop plus 5 agent.' }
+        $aliasAssets = @($assets | Where-Object { $_.Name -in @('Pointframe-x64-Setup.exe', 'Pointframe-x64-Setup.exe.sha256') })
+        & $must 'publish-trains-map-installer-alias-pair-to-packaging-output-as-desktop' ($aliasAssets.Count -eq 2 -and @($aliasAssets | Where-Object { $_.Train -eq 'desktop' -and $_.Path -like 'packaging/output/*' }).Count -eq 2)
+        & $must 'publish-trains-keep-versioned-installer-in-installer-output' (@($assets | Where-Object { $_.Path -ceq 'installer/output/Pointframe-1.2.3-x64-Setup.exe' }).Count -eq 1 -and @($assets | Where-Object { $_.Path -like 'installer/output/*' }).Count -eq 1)
+        $installerFile = Join-Path $root 'installer/output/Pointframe-1.2.3-x64-Setup.exe'
+        $aliasFile = Join-Path $root 'packaging/output/Pointframe-x64-Setup.exe'
+        $aliasChecksumFile = "$aliasFile.sha256"
+        $desktopNotes = @('Windows installer: download Pointframe-1.2.3-x64-Setup.exe below.', 'If Windows SmartScreen shows "Windows protected your PC", click More info, then Run anyway.', 'After installing, press Print Screen or click the Pointframe icon in the taskbar tray (under ^ if it is hidden) to take a screenshot.')
+        foreach ($plan in @(@{ trains = @(); count = 0 }, @{ trains = @('agent'); count = 5 }, @{ trains = @('desktop'); count = 7 }, @{ trains = @('desktop', 'agent'); count = 12 }))
         {
             if (@(Get-PublishTrains $version $plan.trains).Count -ne $plan.count) { throw "Wrong asset count for $($plan.trains -join ',')." }
+            Remove-Item -LiteralPath $aliasFile, $aliasChecksumFile -Force -ErrorAction SilentlyContinue
             $state = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease); root = $root }
             $fake = New-FakeGh $state
             $result = Publish-ReleasePlan $version $plan.trains $commit 'o/r' $root $fake
@@ -460,6 +515,26 @@ function Invoke-PublishSelfTest
                 $expected = @(Get-TrainAssetNames $version $plan.trains | Sort-Object -Unique)
                 $actual = @($state.draft.assets | ForEach-Object name | Sort-Object -Unique)
                 if (Compare-Object $expected $actual) { throw "Draft assets differed for plan $($plan.trains -join ',')." }
+                $label = $plan.trains -join '+'
+                $noteLines = @(([string]$state.notes) -split "`n")
+                if ('desktop' -in $plan.trains)
+                {
+                    $installerHash = (Get-FileHash -LiteralPath $installerFile -Algorithm SHA256).Hash.ToLowerInvariant()
+                    & $must "installer-alias-pair-created-in-packaging-output ($label)" ((Test-Path -LiteralPath $aliasFile -PathType Leaf) -and (Test-Path -LiteralPath $aliasChecksumFile -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $root 'installer/output/Pointframe-x64-Setup.exe')))
+                    & $must "installer-alias-bytes-equal-versioned-installer ($label)" ((Get-FileHash -LiteralPath $aliasFile -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $installerHash)
+                    & $must "installer-alias-sha256-names-the-alias-and-holds-its-digest ($label)" ((Get-ChecksumHash $aliasChecksumFile 'Pointframe-x64-Setup.exe') -ceq $installerHash -and (Get-Content -LiteralPath $aliasChecksumFile -Raw) -ceq "$installerHash  Pointframe-x64-Setup.exe")
+                    & $must "installer-alias-pair-uploaded-in-draft-asset-set ($label)" ($actual -ccontains 'Pointframe-x64-Setup.exe' -and $actual -ccontains 'Pointframe-x64-Setup.exe.sha256' -and $actual.Count -eq $plan.count)
+                    foreach ($pairName in @('Pointframe-x64-Setup.exe', 'Pointframe-x64-Setup.exe.sha256'))
+                    {
+                        & $must "installer-alias-pair-hash-checked-after-download $pairName ($label)" (@($state.calls | Where-Object { $_ -like "release|download|v1.2.3|--pattern|$pairName|--dir|*" }).Count -eq 1)
+                    }
+                    & $must "desktop-notes-start-with-three-lines ($label)" ($noteLines.Count -gt 4 -and $noteLines[0] -ceq $desktopNotes[0] -and $noteLines[1] -ceq $desktopNotes[1] -and $noteLines[2] -ceq $desktopNotes[2] -and $noteLines[3] -ceq '' -and $noteLines[4] -ceq 'Pointframe 1.2.3')
+                }
+                else
+                {
+                    & $must 'agent-only-creates-no-installer-alias-pair' (-not (Test-Path -LiteralPath $aliasFile) -and -not (Test-Path -LiteralPath $aliasChecksumFile) -and $actual.Count -eq 5 -and $actual -cnotcontains 'Pointframe-x64-Setup.exe')
+                    & $must 'agent-only-notes-unchanged' ($noteLines[0] -ceq 'Pointframe 1.2.3' -and $noteLines[1] -ceq '' -and $noteLines[2] -ceq 'Contains: agent product train(s).' -and -not ($noteLines -match 'installer|SmartScreen|Print Screen'))
+                }
                 if ($plan.trains.Count -eq 1 -and $plan.trains[0] -eq 'agent')
                 {
                     $patchCalls = @($state.calls | Where-Object { $_ -match '\|PATCH\|' })
@@ -512,16 +587,73 @@ function Invoke-PublishSelfTest
         $oldZipHash = (Get-FileHash $olderZip -Algorithm SHA256).Hash.ToLowerInvariant()
         Copy-Item $olderZip (Join-Path $root 'packaging/output/Pointframe.Cli-win-x64.zip') -Force
         Set-Content (Join-Path $root 'packaging/output/Pointframe.Cli-win-x64.zip.sha256') "$oldZipHash  Pointframe.Cli-win-x64.zip" -NoNewline
-        $desktopAssets = @(Get-TrainAssetNames $version @('desktop') | ForEach-Object { [pscustomobject]@{ name = $_ } })
-        $desktopAssets += [pscustomobject]@{ name = 'Pointframe.Cli-win-x64.zip.sha256' }
-        $desktopAssets += [pscustomobject]@{ name = 'Pointframe.Mcp-win-x64.mcpb.sha256' }
-        $desktopAssets += [pscustomobject]@{ name = 'Pointframe.Cli-win-x64.zip' }
-        $desktopAssets += [pscustomobject]@{ name = 'Pointframe.Mcp-win-x64.mcpb' }
+        $desktopAssets = @(Get-HistoricalTrainAssetNames $version @('desktop') | ForEach-Object { [pscustomobject]@{ name = $_ } })
+        & $must 'historical-desktop-shape-has-no-installer-alias-pair' ($desktopAssets.Count -eq 5 -and @($desktopAssets | Where-Object { $_.name -like 'Pointframe-x64-Setup.exe*' }).Count -eq 0)
         $desktopRerun = [pscustomobject]@{ tag_name = "v$version"; id = 'desktop-rerun'; draft = $false; prerelease = $false; assets = $desktopAssets }
         $desktopRerunState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($desktopRerun, $sourceRelease, $olderRelease); root = $root }
+        Remove-Item -LiteralPath $aliasFile, $aliasChecksumFile -Force -ErrorAction SilentlyContinue
         $desktopRerunResult = Publish-ReleasePlan $version @('desktop') $commit 'o/r' $root (New-FakeGh $desktopRerunState)
         if (-not $desktopRerunResult.skippedComplete -or $desktopRerunResult.aliasSourceVersion -cne $olderVersion) { throw 'A complete desktop rerun did not identify its aliases from an older complete agent release.' }
+        & $must 'published-desktop-release-without-pair-is-skipped-complete-and-uploads-nothing' ($desktopRerunResult.skippedComplete -and $desktopRerunResult.publication -ceq 'published' -and $desktopRerunResult.trains.desktop -ceq 'complete' -and @($desktopRerunState.calls | Where-Object { $_ -match 'release\|create|\|PATCH\||DELETE|release\|upload' }).Count -eq 0 -and -not (Test-Path -LiteralPath $aliasFile) -and -not (Test-Path -LiteralPath $aliasChecksumFile))
+        $withPair = [pscustomobject]@{ tag_name = "v$version"; id = 'desktop-rerun-pair'; draft = $false; prerelease = $false; assets = @($desktopAssets + @(Get-DesktopInstallerAliasAssetNames | ForEach-Object { [pscustomobject]@{ name = $_ } })) }
+        $withPairState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($withPair, $sourceRelease, $olderRelease); root = $root }
+        $withPairResult = Publish-ReleasePlan $version @('desktop') $commit 'o/r' $root (New-FakeGh $withPairState)
+        & $must 'published-desktop-release-with-pair-is-skipped-complete' ($withPairResult.skippedComplete -and @($withPairState.calls | Where-Object { $_ -match 'release\|create|\|PATCH\|' }).Count -eq 0)
         $cases++
+
+        $aliasOnlyHigher = [pscustomobject]@{ tag_name = 'v1.3.0'; draft = $false; prerelease = $false; published_at = '2026-10-21T00:00:00Z'; assets = @(Get-DesktopInstallerAliasAssetNames | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
+        $aliasOnlyState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease, $aliasOnlyHigher); root = $root }
+        $aliasOnlyResult = Publish-ReleasePlan $version @('desktop') $commit 'o/r' $root (New-FakeGh $aliasOnlyState)
+        & $must 'higher-release-whose-only-installer-is-the-alias-does-not-make-desktop-stale' ($aliasOnlyResult.published -and $aliasOnlyResult.trains.desktop -ceq 'published')
+        $cases++
+
+        $staleDesktop = [pscustomobject]@{ tag_name = 'v1.3.0'; draft = $false; prerelease = $false; published_at = '2026-10-21T00:00:00Z'; assets = @([pscustomobject]@{ name = 'Pointframe-1.3.0-x64-Setup.exe' }) }
+        $staleDesktopState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease, $staleDesktop, $draftLeft); root = $root }
+        Remove-Item -LiteralPath $aliasFile, $aliasChecksumFile -Force -ErrorAction SilentlyContinue
+        $staleDesktopResult = Publish-ReleasePlan $version @('desktop') $commit 'o/r' $root (New-FakeGh $staleDesktopState)
+        & $must 'stale-desktop-selection-creates-no-pair-and-calls-nothing-mutating' ($staleDesktopResult.trains.desktop -ceq 'stale' -and $staleDesktopResult.publication -ceq 'skipped' -and -not (Test-Path -LiteralPath $aliasFile) -and -not (Test-Path -LiteralPath $aliasChecksumFile) -and @($staleDesktopState.calls | Where-Object { $_ -match 'release\|create|\|PATCH\||DELETE' }).Count -eq 0)
+        $cases++
+
+        $draftDesktopState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease, $draftLeft); root = $root }
+        Remove-Item -LiteralPath $aliasFile, $aliasChecksumFile -Force -ErrorAction SilentlyContinue
+        $draftDesktopResult = Publish-ReleasePlan $version @('desktop') $commit 'o/r' $root (New-FakeGh $draftDesktopState)
+        $draftDesktopNames = @($draftDesktopState.draft.assets | ForEach-Object name)
+        & $must 'desktop-draft-replacement-deletes-once-creates-once-and-recreates-the-pair' ($draftDesktopResult.published -and @($draftDesktopState.calls | Where-Object { $_ -match 'releases/old-draft\|-X\|DELETE' }).Count -eq 1 -and @($draftDesktopState.calls | Where-Object { $_ -match 'release\|create' }).Count -eq 1 -and $draftDesktopNames -ccontains 'Pointframe-x64-Setup.exe' -and $draftDesktopNames -ccontains 'Pointframe-x64-Setup.exe.sha256' -and (Test-Path -LiteralPath $aliasFile) -and (Test-Path -LiteralPath $aliasChecksumFile))
+        $cases++
+
+        foreach ($pairTrains in @(@('desktop'), @('desktop', 'agent')))
+        {
+            $label = $pairTrains -join '+'
+            $installerHash = (Get-FileHash -LiteralPath $installerFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $failures = @(
+                @{ Name = 'alias-bytes-differ'; Message = '*does not equal*'; Tamper = { param($Paths) [IO.File]::WriteAllBytes($Paths.Alias, [Text.Encoding]::UTF8.GetBytes('different bytes')) } }
+                @{ Name = 'alias-sha256-names-another-file'; Message = '*names*expected*Pointframe-x64-Setup.exe*'; Tamper = { param($Paths) Set-Content -LiteralPath $Paths.Checksum -Value "$installerHash  Pointframe-1.2.3-x64-Setup.exe" -NoNewline } }
+                @{ Name = 'alias-sha256-holds-a-wrong-digest'; Message = '*does not hold the SHA-256*'; Tamper = { param($Paths) Set-Content -LiteralPath $Paths.Checksum -Value "$('f' * 64)  Pointframe-x64-Setup.exe" -NoNewline } }
+            )
+            foreach ($failure in $failures)
+            {
+                $installerAliasTamper = $failure.Tamper.GetNewClosure()
+                $failureState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease, $draftLeft); root = $root }
+                $message = ''
+                try { Publish-ReleasePlan $version $pairTrains $commit 'o/r' $root (New-FakeGh $failureState) | Out-Null }
+                catch { $message = $_.Exception.Message }
+                $installerAliasTamper = $null
+                & $must "$($failure.Name) ($label) fails the run" ($message -like $failure.Message)
+                & $must "$($failure.Name) ($label) ends with no DELETE, no create and no publish PATCH" (@($failureState.calls | Where-Object { $_ -match 'release\|create|\|PATCH\||DELETE' }).Count -eq 0)
+                $cases++
+            }
+
+            foreach ($corrupt in @('Pointframe-x64-Setup.exe', 'Pointframe-x64-Setup.exe.sha256'))
+            {
+                $corruptState = @{ calls = [Collections.Generic.List[object]]::new(); releases = @($sourceRelease); root = $root; badAsset = $corrupt }
+                $message = ''
+                try { Publish-ReleasePlan $version $pairTrains $commit 'o/r' $root (New-FakeGh $corruptState) | Out-Null }
+                catch { $message = $_.Exception.Message }
+                & $must "upload-corruption of $corrupt ($label) fails the run on the hash check" ($message -like "*Draft asset $corrupt does not hash equal*")
+                & $must "upload-corruption of $corrupt ($label) ends with no publish PATCH" (@($corruptState.calls | Where-Object { $_ -match '\|PATCH\|' }).Count -eq 0)
+                $cases++
+            }
+        }
 
         $incomplete = [pscustomobject]@{ tag_name = "v$version"; id = 'incomplete-id'; draft = $false; prerelease = $false; published_at = '2026-10-20T00:00:00Z'; assets = @([pscustomobject]@{ name = $agentAssets[0].name }) }
         if ($retryFixture.publishedIncomplete -cne 'fail') { throw 'Retry fixture does not specify incomplete-release failure.' }
@@ -545,7 +677,13 @@ function Invoke-PublishSelfTest
         if (@($badUploadState.calls | Where-Object { $_ -match '\|PATCH\|' }).Count -gt 0) { throw 'A bad upload was published.' }
         $cases++
         $names = @(Get-TrainAssetNames $version @('desktop', 'agent'))
-        if ($names.Count -ne 10 -or 'Pointframe.Cli-win-x64.zip' -notin $names) { throw 'Shared train asset names are wrong.' }
+        if ($names.Count -ne 12 -or 'Pointframe.Cli-win-x64.zip' -notin $names) { throw 'Shared train asset names are wrong.' }
+        $desktopNames = @(Get-TrainAssetNames $version @('desktop'))
+        $agentNames = @(Get-TrainAssetNames $version @('agent'))
+        & $must 'train-asset-names-desktop-has-7-including-the-pair' ($desktopNames.Count -eq 7 -and $desktopNames -ccontains 'Pointframe-x64-Setup.exe' -and $desktopNames -ccontains 'Pointframe-x64-Setup.exe.sha256' -and $desktopNames -ccontains 'Pointframe-1.2.3-x64-Setup.exe')
+        & $must 'train-asset-names-agent-has-5-without-the-pair' ($agentNames.Count -eq 5 -and @($agentNames | Where-Object { $_ -like 'Pointframe-x64-Setup.exe*' }).Count -eq 0)
+        & $must 'train-asset-names-both-trains-give-12' ($names.Count -eq 12)
+        & $must 'historical-train-asset-names-both-trains-give-10-without-the-pair' (@(Get-HistoricalTrainAssetNames $version @('desktop', 'agent')).Count -eq 10 -and @(Get-HistoricalTrainAssetNames $version @('desktop', 'agent') | Where-Object { $_ -like 'Pointframe-x64-Setup.exe*' }).Count -eq 0)
         $cases++
     }
     finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

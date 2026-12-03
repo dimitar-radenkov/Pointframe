@@ -190,9 +190,9 @@ function Test-SelfCases
     $sha = '0123456789abcdef0123456789abcdef01234567'
     $listed = @(Get-ReleaseFileList $WorkflowPath $version @('desktop', 'agent'))
     $desktop = @($listed | Where-Object { $_.Train -eq 'desktop' })
-    if ($listed.Count -ne 10 -or $desktop.Count -ne 5 -or 'Pointframe-1.2.3-x64-Setup.exe' -notin @($desktop.Name))
+    if ($listed.Count -ne 12 -or $desktop.Count -ne 7 -or 'Pointframe-1.2.3-x64-Setup.exe' -notin @($desktop.Name) -or 'Pointframe-x64-Setup.exe' -notin @($desktop.Name) -or 'Pointframe-x64-Setup.exe.sha256' -notin @($desktop.Name))
     {
-        throw "release asset list: expected 10 files with 5 desktop assets, including the installer and stable aliases, got $($listed.Count) files and $($desktop.Count) desktop file(s)."
+        throw "release asset list: expected 12 files with 7 desktop assets, including the installer, the installer alias pair and stable aliases, got $($listed.Count) files and $($desktop.Count) desktop file(s)."
     }
 
     $root = Join-Path ([IO.Path]::GetTempPath()) "receipt-$([guid]::NewGuid().ToString('N'))"
@@ -229,13 +229,25 @@ function Test-SelfCases
             throw "the combined receipt is not valid: $($problems -join '; ')"
         }
 
-        if (@($json.trains.desktop.assets).Count -ne 5 -or @($json.trains.agent.assets).Count -ne 5 -or $json.proofs.makeLatestOnCreate.status -ne 'passed' -or $json.latest.decision -ne 'ok' -or $json.plan.schemaVersion -ne 1)
+        if (@($json.trains.desktop.assets).Count -ne 7 -or @($json.trains.agent.assets).Count -ne 5 -or $json.proofs.makeLatestOnCreate.status -ne 'passed' -or $json.latest.decision -ne 'ok' -or $json.plan.schemaVersion -ne 1)
         {
-            throw 'the combined receipt does not hold 5 desktop assets, 5 agent assets, the proofs, the latest result and the plan.'
+            throw 'the combined receipt does not hold 7 desktop assets, 5 agent assets, the proofs, the latest result and the plan.'
+        }
+
+        $aliasEntries = @($json.trains.desktop.assets | Where-Object { $_.name -in @('Pointframe-x64-Setup.exe', 'Pointframe-x64-Setup.exe.sha256') })
+        $aliasExe = @($aliasEntries | Where-Object { $_.name -ceq 'Pointframe-x64-Setup.exe' })
+        if ($aliasEntries.Count -ne 2 -or @($aliasEntries | Where-Object { [string]::IsNullOrEmpty([string]$_.sha256) }).Count -gt 0 -or @($json.trains.agent.assets | Where-Object { $_.name -like 'Pointframe-x64-Setup.exe*' }).Count -gt 0)
+        {
+            throw 'a fresh publication receipt must list both installer alias entries under the desktop train with known SHA-256 values and none under the agent train.'
+        }
+
+        if ($aliasExe[0].sha256 -ne (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('content of Pointframe-x64-Setup.exe'))) -Algorithm SHA256).Hash.ToLowerInvariant())
+        {
+            throw 'the installer alias sha256 in the receipt does not match the file in packaging/output.'
         }
 
         $desktopOnly = New-ReleaseReceipt -Repository 'o/r' -Commit $sha -Version $version -SelectedTrains @('desktop') -Files $files -Publication 'failed' -AliasSourceVersion '1.2.2' -SecurityLookup 'failed' -CreatedUtc '2026-10-23T10:00:00Z' | ConvertTo-Json -Depth 8 | ConvertFrom-Json
-        if (@(Test-ReleaseReceipt $desktopOnly).Count -gt 0 -or $desktopOnly.trains.agent.selected -or $desktopOnly.trains.desktop.publication -ne 'failed' -or @($desktopOnly.trains.desktop.assets).Count -ne 5 -or $desktopOnly.trains.desktop.aliasSourceVersion -ne '1.2.2' -or $desktopOnly.securityLookup -ne 'failed' -or $desktopOnly.proofs.makeLatestOnUpdate.status -ne 'not-run' -or $null -ne $desktopOnly.plan)
+        if (@(Test-ReleaseReceipt $desktopOnly).Count -gt 0 -or $desktopOnly.trains.agent.selected -or $desktopOnly.trains.desktop.publication -ne 'failed' -or @($desktopOnly.trains.desktop.assets).Count -ne 7 -or $desktopOnly.trains.desktop.aliasSourceVersion -ne '1.2.2' -or $desktopOnly.securityLookup -ne 'failed' -or $desktopOnly.proofs.makeLatestOnUpdate.status -ne 'not-run' -or $null -ne $desktopOnly.plan)
         {
             throw 'a desktop-only receipt must validate, list installer and aliases, record the alias source, and leave the agent train unselected.'
         }
