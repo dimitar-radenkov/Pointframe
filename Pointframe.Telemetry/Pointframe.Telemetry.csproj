@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" VersionOverride="10.0.16" />
     <PackageReference Include="OpenTelemetry" />
   </ItemGroup>
 
